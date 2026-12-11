@@ -147,9 +147,9 @@ export function createMapView({ el, onPick, onDragEnd, reduceMotion }) {
     });
   }
 
-  function drawWalk(a, b, insets) {
+  function drawWalk(a, b, insets, path) {
     clearOverlay();
-    const pts = [[a.lat, a.lng], [b.lat, b.lng]];
+    const pts = (path && path.length > 1) ? path : [[a.lat, a.lng], [b.lat, b.lng]];
     line(pts, WALK_COLOR, { weight: 4, dash: '6 8' });
     fit(pts, insets);
   }
@@ -161,7 +161,7 @@ export function createMapView({ el, onPick, onDragEnd, reduceMotion }) {
     let n = 0;
     for (const leg of option.legs) {
       if (leg.type === 'walk') {
-        const pts = [[leg.from.lat, leg.from.lng], [leg.to.lat, leg.to.lng]];
+        const pts = (leg.path && leg.path.length > 1) ? leg.path : [[leg.from.lat, leg.from.lng], [leg.to.lat, leg.to.lng]];
         line(pts, WALK_COLOR, { weight: 4, dash: '6 8' });
         all.push(...pts);
       } else {

@@ -13,6 +13,7 @@ Abrir http://localhost:8080 (necesita servidor: no funciona abriendo el archivo 
 - Fuente: https://www.amb.gov.co/rutas-publico-colectivo-complementario/ (45 rutas).
 - El trazado de cada ruta sale del mapa de Google My Maps embebido en esa página (export KML) → `data/raw/kml/`.
 - Regenerar `data/routes.json`: `py -3 tools/build_data.py`
+- Red peatonal `data/walk.json` (OpenStreetMap, ODbL): `py -3 tools/build_walk.py --fetch` (descarga de Overpass; sin `--fetch` reusa `data/raw/osm/walk.json`, que no se versiona). Las caminatas se miden y dibujan por calles, andenes, escaleras y puentes; si no carga, se estiman en línea recta.
 
 ## Pruebas del motor de rutas
 ```
@@ -21,11 +22,12 @@ node --test
 
 ## Estructura
 - `index.html`, `css/styles.css`
-- `js/app.js` (UI), `js/router.js` (motor de rutas, sin DOM), `js/mapview.js` (Leaflet), `js/combobox.js`, `js/geocode.js` (Photon + Nominatim), `js/address.js` + `data/streets.json` (direcciones colombianas; `tools/build_streets.py`), `js/places.js`, `js/sheet.js`, `js/dom.js`
+- `js/app.js` (UI), `js/router.js` (motor de rutas, sin DOM), `js/walk.js` (red peatonal: snapping + Dijkstra), `js/mapview.js` (Leaflet), `js/combobox.js`, `js/geocode.js` (Photon + Nominatim), `js/address.js` + `data/streets.json` (direcciones colombianas; `tools/build_streets.py`), `js/places.js`, `js/sheet.js`, `js/dom.js`
 - `SPEC.md`: especificación completa.
 
 ## Limitaciones
 - Las rutas complementarias paran a demanda: no hay paraderos oficiales, se usan puntos cada ~120 m sobre el trazado.
-- Tiempos aproximados (bus 17 km/h, caminar 4,5 km/h, espera = mitad de la frecuencia publicada).
+- Tiempos aproximados (bus 17 km/h, caminar 4,5 km/h sin contar pendientes, espera = mitad de la frecuencia publicada).
+- Las caminatas dependen de qué tan completo esté OpenStreetMap: un sendero que no esté mapeado no se usa.
 - Se asume que el orden del trazado KML es el sentido de circulación.
 - No incluye Metrolínea (troncales), solo el transporte colectivo complementario publicado por el AMB.

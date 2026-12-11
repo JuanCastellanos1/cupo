@@ -1,17 +1,23 @@
 // Cupo routing engine. Pure ES module (no DOM). Works in browsers and Node >= 18.
-// API: buildNetwork(routes) -> network ; planTrips(network, origin, dest, opts) -> {options, walkOnly, maxWalkM}
+// API: buildNetwork(routes, walkData?) -> network ; planTrips(network, origin, dest, opts) -> {options, walkOnly, maxWalkM}
+// With walkData (data/walk.json) every walk is measured and drawn along the real street network;
+// without it (or for a point too far from any street) walks fall back to straight line x WALK_FACTOR.
+import { decodeWalk, snap, tree, treeDist, route as walkRoute } from "./walk.js";
 
 const R_EARTH = 6371008.8;
 const STOP_SPACING = 120;       // m between virtual stops
 const CELL_M = 250;             // grid cell size
-const WALK_FACTOR = 1.25;
+const WALK_FACTOR = 1.25;      // fallback only: straight line -> street distance
+const SNAP_STOP_M = 80;         // a virtual stop must be this close to a walkable street
+const SNAP_POINT_M = 300;       // origin / destination
+const MAX_WALK_ONLY_M = 10000;
 const WALK_KMH = 4.5;
 const BUS_KMH = 17;
 const WALK_M_PER_MIN = (WALK_KMH * 1000) / 60;
 const BUS_M_PER_MIN = (BUS_KMH * 1000) / 60;
 const TRANSFER_WALK_M = 300;
 const WALK_PENALTY = 1.5;       // search-only weight: prefer less walking among similar options
-const MAX_WALK_M = 1200;        // access/egress walk limit (effective meters)
+const MAX_WALK_M = 1200;        // access/egress walk limit (street meters)
 const MAX_CAND_PER_ROUTE = 6;
 const CAND_SEPARATION = 400;    // m of route between candidate stops of the same route
 
@@ -58,8 +64,10 @@ function buildRoute(route, idx) {
   return { idx, id: route.id, code: route.code, name: route.name, color: route.color, loop, pts, ps, lineLen, total, stops, data: route };
 }
 
-export function buildNetwork(routes) {
+export function buildNetwork(routes, walkData) {
   const rs = routes.map(buildRoute);
+  const walk = walkData ? decodeWalk(walkData) : null;
+  if (walk) for (const r of rs) for (const st of r.stops) st.ws = snap(walk, st, SNAP_STOP_M);
   let lat0 = 0, cnt = 0;
   for (const r of rs) for (const p of r.pts) { lat0 += p.lat; cnt++; }
   lat0 = cnt ? lat0 / cnt : 7.1;
@@ -73,7 +81,7 @@ export function buildNetwork(routes) {
       arr.push(r.idx, i);
     });
   }
-  const net = { routes: rs, byId: new Map(rs.map((r) => [r.id, r])), grid, lat0, transfers: null };
+  const net = { routes: rs, byId: new Map(rs.map((r) => [r.id, r])), grid, lat0, transfers: null, walk };
   net.transfers = buildTransfers(net);
   return net;
 }
@@ -92,20 +100,27 @@ function queryGrid(net, pt, radius, cb) {
 // transfers: Map<A, Map<B, Array<[iA, iB, walkMeters]>>>
 function buildTransfers(net) {
   const rs = net.routes;
-  const lim = TRANSFER_WALK_M / WALK_FACTOR;
+  const lim = net.walk ? TRANSFER_WALK_M : TRANSFER_WALK_M / WALK_FACTOR;
   const best = new Map(); // key "A|B|bucketA|bucketB" -> [iA,iB,w]
   for (const A of rs) {
     for (let iA = 0; iA < A.stops.length; iA++) {
       const sa = A.stops[iA];
       const bA = Math.floor(sa.s / 200);
+      let tr; // walk tree from this stop, built lazily
       queryGrid(net, sa, lim, (bi, iB) => {
         if (bi === A.idx) return;
         const sb = rs[bi].stops[iB];
         const d = haversine(sa, sb);
         if (d > lim) return;
+        let w;
+        if (net.walk && sa.ws && sb.ws) {
+          if (tr === undefined) tr = tree(net.walk, sa.ws, TRANSFER_WALK_M);
+          w = treeDist(net.walk, tr, sb.ws);
+          if (w > TRANSFER_WALK_M) return;
+        } else w = d * WALK_FACTOR;
         const key = A.idx + "|" + bi + "|" + bA + "|" + Math.floor(sb.s / 400);
         const cur = best.get(key);
-        if (!cur || d * WALK_FACTOR < cur[2]) best.set(key, [iA, iB, d * WALK_FACTOR, A.idx, bi]);
+        if (!cur || w < cur[2]) best.set(key, [iA, iB, w, A.idx, bi]);
       });
     }
   }
@@ -147,15 +162,19 @@ function waitMin(route, now) {
   return (f && f > 0 ? f : 10) / 2;
 }
 
-function candidates(net, pt, maxWalk) {
+function candidates(net, pt, ps, maxWalk) {
   const per = new Map();
-  const lim = maxWalk / WALK_FACTOR;
+  const tr = ps ? tree(net.walk, ps, maxWalk) : null;
+  const lim = tr ? maxWalk : maxWalk / WALK_FACTOR;
   queryGrid(net, pt, lim, (ri, i) => {
-    const d = haversine(pt, net.routes[ri].stops[i]);
+    const st = net.routes[ri].stops[i];
+    const d = haversine(pt, st);
     if (d > lim) return;
+    const w = tr && st.ws ? treeDist(net.walk, tr, st.ws) : d * WALK_FACTOR;
+    if (w > maxWalk) return;
     let a = per.get(ri);
     if (!a) per.set(ri, (a = []));
-    a.push({ i, w: d * WALK_FACTOR });
+    a.push({ i, w });
   });
   const out = new Map();
   for (const [ri, arr] of per) {
@@ -205,20 +224,30 @@ function ridePath(r, i, j) {
 
 const r1 = (x) => Math.round(x * 10) / 10;
 
-function buildOption(net, origin, dest, segs, now) {
+/** Walk between two points: along streets when both snap, else straight. -> {meters, path} */
+export function walkBetween(net, from, fromSnap, to, toSnap, limit = MAX_WALK_ONLY_M) {
+  if (net.walk && fromSnap && toSnap) {
+    const r = walkRoute(net.walk, fromSnap, toSnap, limit);
+    if (r) return r;
+  }
+  return { meters: walkM(from, to), path: [[from.lat, from.lng], [to.lat, to.lng]] };
+}
+
+function buildOption(net, origin, oSnap, dest, dSnap, segs, now) {
   // segs: [{ri, i, j}]
   const legs = [];
   let walkMeters = 0, walkMin = 0, rideMin = 0, wait = 0;
-  const pushWalk = (from, to) => {
-    const m = walkM(from, to), min = m / WALK_M_PER_MIN;
-    legs.push({ type: "walk", from: { lat: from.lat, lng: from.lng }, to: { lat: to.lat, lng: to.lng }, meters: Math.round(m), minutes: r1(min) });
+  const pushWalk = (from, fs, to, ts) => {
+    const { meters: m, path } = walkBetween(net, from, fs, to, ts);
+    const min = m / WALK_M_PER_MIN;
+    legs.push({ type: "walk", from: { lat: from.lat, lng: from.lng }, to: { lat: to.lat, lng: to.lng }, meters: Math.round(m), minutes: r1(min), path });
     walkMeters += m; walkMin += min;
   };
-  let cur = origin;
+  let cur = origin, curSnap = oSnap;
   for (const sg of segs) {
     const r = net.routes[sg.ri];
     const a = r.stops[sg.i], b = r.stops[sg.j];
-    pushWalk(cur, a);
+    pushWalk(cur, curSnap, a, a.ws);
     const m = rideDist(r, sg.i, sg.j);
     const min = m / BUS_M_PER_MIN, w = waitMin(r, now);
     legs.push({
@@ -227,9 +256,9 @@ function buildOption(net, origin, dest, segs, now) {
       path: ridePath(r, sg.i, sg.j), meters: Math.round(m), minutes: r1(min), waitMinutes: r1(w),
     });
     rideMin += min; wait += w;
-    cur = b;
+    cur = b; curSnap = b.ws;
   }
-  pushWalk(cur, dest);
+  pushWalk(cur, curSnap, dest, dSnap);
   return {
     buses: segs.length,
     totalMin: r1(walkMin + rideMin + wait), walkMin: r1(walkMin), rideMin: r1(rideMin), waitMin: r1(wait),
@@ -238,9 +267,9 @@ function buildOption(net, origin, dest, segs, now) {
 }
 
 // ---------------------------------------------------------------- search
-function search(net, origin, dest, now, maxWalk) {
-  const O = candidates(net, origin, maxWalk);
-  const D = candidates(net, dest, maxWalk);
+function search(net, origin, oSnap, dest, dSnap, now, maxWalk) {
+  const O = candidates(net, origin, oSnap, maxWalk);
+  const D = candidates(net, dest, dSnap, maxWalk);
   const rs = net.routes;
   const found = new Map(); // key -> {cost, segs}
   const offer = (key, cost, segs) => {
@@ -373,12 +402,14 @@ export function planTrips(net, origin, dest, opts = {}) {
   const now = opts.now || new Date();
   const maxOptions = opts.maxOptions || 5;
   const used = opts.maxWalkM || MAX_WALK_M;
-  const direct = walkM(origin, dest);
-  const walkOnly = { meters: Math.round(direct), minutes: r1(direct / WALK_M_PER_MIN) };
+  const oSnap = net.walk ? snap(net.walk, origin, SNAP_POINT_M) : null;
+  const dSnap = net.walk ? snap(net.walk, dest, SNAP_POINT_M) : null;
+  const direct = walkBetween(net, origin, oSnap, dest, dSnap);
+  const walkOnly = { meters: Math.round(direct.meters), minutes: r1(direct.meters / WALK_M_PER_MIN), path: direct.path };
 
-  const cands = search(net, origin, dest, now, used);
+  const cands = search(net, origin, oSnap, dest, dSnap, now, used);
 
-  let options = cands.map((c) => buildOption(net, origin, dest, c.segs, now));
+  let options = cands.map((c) => buildOption(net, origin, oSnap, dest, dSnap, c.segs, now));
   options.sort((a, b) => a.buses - b.buses || a.totalMin - b.totalMin);
 
   // drop options with more buses unless they save >= 10 min vs the best with fewer buses

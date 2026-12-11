@@ -140,7 +140,7 @@ function maybePlan() {
 function drawSelection() {
   if (state.tab !== 'plan') return;
   if (state.selected === 'walk' && state.walkOnly) {
-    mapView.drawWalk(state.origin, state.dest, insets());
+    mapView.drawWalk(state.origin, state.dest, insets(), state.walkOnly.path);
     return;
   }
   const opt = state.options[state.selected];
@@ -610,9 +610,15 @@ function wireUi() {
 }
 
 async function loadData() {
+  // the street graph only improves walks: if it fails we still plan with straight-line estimates
+  const walkP = fetch('data/walk.json', { cache: 'no-cache' })
+    .then((r) => (r.ok ? r.json() : null))
+    .catch(() => null);
   const res = await fetch('data/routes.json', { cache: 'no-cache' });
   if (!res.ok) throw new Error(`routes.json ${res.status}`);
   const data = await res.json();
+  const walkData = await walkP;
+  if (!walkData) console.warn('walk.json no disponible: caminatas estimadas en línea recta');
   state.routes = (data.routes || []).map((r) => ({ ...r, id: String(r.id), code: String(r.code ?? r.id) }));
   state.byId = new Map(state.routes.map((r) => [r.id, r]));
   let s = 90; let n = -90; let w = 180; let e = -180;
@@ -623,7 +629,7 @@ async function loadData() {
   }
   const m = 0.03; // ~3 km margin
   state.bounds = state.routes.length ? { s: s - m, n: n + m, w: w - m, e: e + m } : null;
-  state.network = buildNetwork(state.routes);
+  state.network = buildNetwork(state.routes, walkData);
   $('routeCount').textContent = String(state.routes.length);
 }
 

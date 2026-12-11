@@ -1,0 +1,471 @@
+{
+  "_doc": "Rutas SITME (Metrolinea) sin trazado oficial publicado. El trazado se aproxima uniendo, por la red vial de OSM, los puntos de referencia del recorrido publicado (tools/build_sitme.py). Un punto es [lat, lng] o una interseccion 'Municipio:C14|K30' de data/streets.json. Solo se incluyen rutas con recorrido publicado y confirmadas en 2025-2026.",
+  "routes": [
+    {
+      "id": "PTB",
+      "code": "PTB",
+      "name": "Provenza – Terminal – Real de Minas – Carrera 15 – UIS",
+      "company": "SITME (Metrolínea)",
+      "terminal": "ESTACIÓN PROVENZA",
+      "freqPeak": 10,
+      "freqValley": 10,
+      "freqLow": 25,
+      "firstDeparture": "5:00 AM",
+      "lastDeparture": "10:00 PM",
+      "itinerary": "ESTACIÓN PROVENZA OCCIDENTAL – CALLE 105 – TERMINAL DE TRANSPORTES – REAL DE MINAS – ACRÓPOLIS – CARRERA 15 – UIS – CARRERA 15 – CARRERA 17 – REAL DE MINAS – TRANSVERSAL METROPOLITANA – TERMINAL DE TRANSPORTES – CALLE 105 – ESTACIÓN PROVENZA ORIENTAL",
+      "source": "https://www.vanguardia.com/area-metropolitana/bucaramanga/2026/04/05/nueva-ruta-del-sitme-conectara-provenza-el-centro-y-la-uis-en-bucaramanga/",
+      "sourceDate": "2026-04-05",
+      "waypoints": [
+        [
+          "Provenza Occidental",
+          [
+            7.0903,
+            -73.10964
+          ]
+        ],
+        [
+          "Terminal de Transportes",
+          [
+            7.08862,
+            -73.12939
+          ]
+        ],
+        [
+          "Acrópolis",
+          [
+            7.10449,
+            -73.12094
+          ]
+        ],
+        [
+          "Carrera 15 x Calle 45",
+          "Bucaramanga:C45|K15"
+        ],
+        [
+          "Carrera 15 x Calle 14",
+          "Bucaramanga:C14|K15"
+        ],
+        [
+          "UIS",
+          [
+            7.13717,
+            -73.12222
+          ]
+        ],
+        [
+          "Carrera 15 x Calle 36",
+          "Bucaramanga:C36|K15"
+        ],
+        [
+          "Carrera 17 x Calle 45",
+          "Bucaramanga:C45|K17"
+        ],
+        [
+          "Transversal Metropolitana",
+          [
+            7.08832,
+            -73.12449
+          ]
+        ],
+        [
+          "Terminal de Transportes",
+          [
+            7.08862,
+            -73.12939
+          ]
+        ],
+        [
+          "Provenza Oriental",
+          [
+            7.09116,
+            -73.10887
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "P16N",
+      "code": "P16N",
+      "name": "Nueva Colombia – Carrera 33 – UIS – Carrera 27 – Portal Piedecuesta",
+      "company": "SITME: TRANSPIEDECUESTA S.A. / VILLA DE SAN CARLOS S.A.",
+      "terminal": "NUEVA COLOMBIA (PIEDECUESTA)",
+      "freqPeak": 12,
+      "freqValley": 12,
+      "freqLow": 12,
+      "firstDeparture": "4:20 AM",
+      "lastDeparture": "7:30 PM",
+      "itinerary": "NUEVA COLOMBIA – PUERTO NUEVO – UIS – UTS – COLEGIO PROMOCIÓN SOCIAL – ESTATUAS – CALLE 3ª N – GLORIETA TÍO TOM – GLORIETA LA ARGENTINA – CALLE 4 N – C.C. DE LA CUESTA – CARRERA 8 – CALLE 6 N – VÍA GUATIGUARÁ – PORTAL PIEDECUESTA – INTERCAMBIADOR GUATIGUARÁ – AUTOPISTA – PARALELA PAPI QUIERO PIÑA – LAGOS II – CAÑAVERAL – ESTACIÓN PROVENZA ORIENTAL – C.C. CACIQUE – CARRERA 33 – PLAZA GUARÍN – MEGAMALL – CARRERA 33A – CALLE 14 – GLORIETA EL ESTADIO – CARRERA 30 – CALLE 10 – CARRERA 24 – CALLE 11 – ESTACIÓN UIS – CARRERA 27 – INTERCAMBIADOR PUERTA DEL SOL – VIADUCTO GARCÍA CADENA – ESTACIÓN PROVENZA OCCIDENTAL – PARALELA EL BOSQUE – LA FLORIDA – PARALELA PAPI QUIERO PIÑA – AUTOPISTA – INTERCAMBIADOR GUATIGUARÁ – PORTAL PIEDECUESTA – PARALELA C.C. DE LA CUESTA – SAN TELMO – LA ARGENTINA – GLORIETA TÍO TOM – CALLE 3 N – REFUGIO – ESTATUAS – COLEGIO PROMOCIÓN SOCIAL – PUERTO NUEVO – NUEVA COLOMBIA",
+      "source": "https://metrolinea.gov.co/v3.0/comunicado-de-prensa-nuevas-rutas-partir-del-30-de-julio-2232",
+      "sourceDate": "2025-07-30",
+      "waypoints": [
+        [
+          "Nueva Colombia",
+          [
+            6.99549,
+            -73.08218
+          ]
+        ],
+        [
+          "UIS Guatiguará",
+          [
+            6.99438,
+            -73.06572
+          ]
+        ],
+        [
+          "Colegio Promoción Social",
+          [
+            6.99597,
+            -73.06457
+          ]
+        ],
+        [
+          "La Argentina",
+          [
+            6.99561,
+            -73.05718
+          ]
+        ],
+        [
+          "Portal Piedecuesta",
+          [
+            7.00214,
+            -73.05548
+          ]
+        ],
+        [
+          "Papi Quiero Piña",
+          [
+            7.06192,
+            -73.09386
+          ]
+        ],
+        [
+          "Cañaveral",
+          [
+            7.07092,
+            -73.10521
+          ]
+        ],
+        [
+          "Provenza Oriental",
+          [
+            7.09116,
+            -73.10887
+          ]
+        ],
+        [
+          "C.C. Cacique",
+          [
+            7.09927,
+            -73.10726
+          ]
+        ],
+        [
+          "Carrera 33 x Calle 52",
+          "Bucaramanga:C52|K33"
+        ],
+        [
+          "Plaza Guarín",
+          [
+            7.12673,
+            -73.11253
+          ]
+        ],
+        [
+          "Megamall",
+          [
+            7.12988,
+            -73.11228
+          ]
+        ],
+        [
+          "Calle 14 x Carrera 33A",
+          "Bucaramanga:C14|K33A"
+        ],
+        [
+          "Glorieta El Estadio",
+          "Bucaramanga:C14|K31"
+        ],
+        [
+          "Calle 10 x Carrera 30",
+          "Bucaramanga:C10|K30"
+        ],
+        [
+          "Calle 10 x Carrera 24",
+          "Bucaramanga:C10|K24"
+        ],
+        [
+          "Calle 11 x Carrera 24",
+          "Bucaramanga:C11|K24"
+        ],
+        [
+          "Estación UIS",
+          [
+            7.13717,
+            -73.12222
+          ]
+        ],
+        [
+          "Carrera 27 x Calle 36",
+          "Bucaramanga:C36|K27"
+        ],
+        [
+          "Puerta del Sol",
+          [
+            7.1092,
+            -73.11448
+          ]
+        ],
+        [
+          "Viaducto García Cadena",
+          [
+            7.09821,
+            -73.11113
+          ]
+        ],
+        [
+          "Provenza Occidental",
+          [
+            7.0903,
+            -73.10964
+          ]
+        ],
+        [
+          "Portal Piedecuesta",
+          [
+            7.00214,
+            -73.05548
+          ]
+        ],
+        [
+          "San Telmo",
+          [
+            6.9971,
+            -73.05753
+          ]
+        ],
+        [
+          "La Argentina",
+          [
+            6.99561,
+            -73.05718
+          ]
+        ],
+        [
+          "El Refugio",
+          [
+            6.993,
+            -73.06215
+          ]
+        ],
+        [
+          "Colegio Promoción Social",
+          [
+            6.99597,
+            -73.06457
+          ]
+        ],
+        [
+          "Nueva Colombia",
+          [
+            6.99549,
+            -73.08218
+          ]
+        ]
+      ]
+    },
+    {
+      "id": "P16S",
+      "code": "P16S",
+      "name": "Zafiro – Carrera 33 – UIS – Carrera 27 – Portal Piedecuesta",
+      "company": "SITME: TRANSPIEDECUESTA S.A. / VILLA DE SAN CARLOS S.A.",
+      "terminal": "LA FERIA – ZAFIRO (PIEDECUESTA)",
+      "freqPeak": 12,
+      "freqValley": 12,
+      "freqLow": 12,
+      "firstDeparture": "4:20 AM",
+      "lastDeparture": "7:30 PM",
+      "itinerary": "CARRERA 4 # 6-39 – CARRERA 4 – CALLE 8 – CALLE 2 – LA FERIA ZAFIRO – CALLE 11 – CARRERA 3 – CALLE 6 – CHACHARITA – BARILOCHE – CALLE 3 – CANCHA MUNICIPAL – CARRERA 4 – CAMPO VERDE – ENTRE PARQUES – GLORIETA TÍO TOM – CARRERA 4 – DIVINO NIÑO – VÍA GUATIGUARÁ – PORTAL PIEDECUESTA – INTERCAMBIADOR GUATIGUARÁ – AUTOPISTA – PARALELA PAPI QUIERO PIÑA – LAGOS II – CAÑAVERAL – ESTACIÓN PROVENZA ORIENTAL – C.C. CACIQUE – CARRERA 33 – PLAZA GUARÍN – MEGAMALL – CARRERA 33A – CALLE 14 – GLORIETA EL ESTADIO – CARRERA 30 – CALLE 10 – CARRERA 24 – CALLE 11 – ESTACIÓN UIS – CARRERA 27 – INTERCAMBIADOR PUERTA DEL SOL – VIADUCTO GARCÍA CADENA – ESTACIÓN PROVENZA OCCIDENTAL – PARALELA EL BOSQUE – LA FLORIDA – PARALELA PAPI QUIERO PIÑA – AUTOPISTA – INTERCAMBIADOR GUATIGUARÁ – PORTAL PIEDECUESTA – PARALELA C.C. DE LA CUESTA – SAN TELMO – LA ARGENTINA – GLORIETA TÍO TOM – CAMPO VERDE – CARRERA 4 – CALLE 3 – CHACHARITA – BARILOCHE – CARRERA 2 – CALLE 11 – LA FERIA ZAFIRO – CARRERA 3 – CALLE 8 – CARRERA 3ª – CALLE 6 – CARRERA 4 # 6-39",
+      "source": "https://metrolinea.gov.co/v3.0/comunicado-de-prensa-nuevas-rutas-partir-del-30-de-julio-2232",
+      "sourceDate": "2025-07-30",
+      "waypoints": [
+        [
+          "La Feria – Zafiro",
+          [
+            6.98364,
+            -73.05274
+          ]
+        ],
+        [
+          "Bariloche",
+          [
+            6.98579,
+            -73.05499
+          ]
+        ],
+        [
+          "Campo Verde",
+          [
+            6.99193,
+            -73.05781
+          ]
+        ],
+        [
+          "Divino Niño",
+          [
+            6.99534,
+            -73.06359
+          ]
+        ],
+        [
+          "Portal Piedecuesta",
+          [
+            7.00214,
+            -73.05548
+          ]
+        ],
+        [
+          "Papi Quiero Piña",
+          [
+            7.06192,
+            -73.09386
+          ]
+        ],
+        [
+          "Cañaveral",
+          [
+            7.07092,
+            -73.10521
+          ]
+        ],
+        [
+          "Provenza Oriental",
+          [
+            7.09116,
+            -73.10887
+          ]
+        ],
+        [
+          "C.C. Cacique",
+          [
+            7.09927,
+            -73.10726
+          ]
+        ],
+        [
+          "Carrera 33 x Calle 52",
+          "Bucaramanga:C52|K33"
+        ],
+        [
+          "Plaza Guarín",
+          [
+            7.12673,
+            -73.11253
+          ]
+        ],
+        [
+          "Megamall",
+          [
+            7.12988,
+            -73.11228
+          ]
+        ],
+        [
+          "Calle 14 x Carrera 33A",
+          "Bucaramanga:C14|K33A"
+        ],
+        [
+          "Glorieta El Estadio",
+          "Bucaramanga:C14|K31"
+        ],
+        [
+          "Calle 10 x Carrera 30",
+          "Bucaramanga:C10|K30"
+        ],
+        [
+          "Calle 10 x Carrera 24",
+          "Bucaramanga:C10|K24"
+        ],
+        [
+          "Calle 11 x Carrera 24",
+          "Bucaramanga:C11|K24"
+        ],
+        [
+          "Estación UIS",
+          [
+            7.13717,
+            -73.12222
+          ]
+        ],
+        [
+          "Carrera 27 x Calle 36",
+          "Bucaramanga:C36|K27"
+        ],
+        [
+          "Puerta del Sol",
+          [
+            7.1092,
+            -73.11448
+          ]
+        ],
+        [
+          "Viaducto García Cadena",
+          [
+            7.09821,
+            -73.11113
+          ]
+        ],
+        [
+          "Provenza Occidental",
+          [
+            7.0903,
+            -73.10964
+          ]
+        ],
+        [
+          "Portal Piedecuesta",
+          [
+            7.00214,
+            -73.05548
+          ]
+        ],
+        [
+          "San Telmo",
+          [
+            6.9971,
+            -73.05753
+          ]
+        ],
+        [
+          "La Argentina",
+          [
+            6.99561,
+            -73.05718
+          ]
+        ],
+        [
+          "Campo Verde",
+          [
+            6.99193,
+            -73.05781
+          ]
+        ],
+        [
+          "Bariloche",
+          [
+            6.98579,
+            -73.05499
+          ]
+        ],
+        [
+          "La Feria – Zafiro",
+          [
+            6.98364,
+            -73.05274
+          ]
+        ]
+      ]
+    }
+  ]
+}

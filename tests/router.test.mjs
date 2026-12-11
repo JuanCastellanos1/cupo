@@ -36,8 +36,14 @@ function checkOption(o, origin, dest) {
   assert.ok(Math.abs(sum - o.totalMin) < 0.3, "totals add up");
 }
 
-test("network has 45 routes, stops and transfers", () => {
-  assert.equal(net.routes.length, 45);
+test("network has 45 AMB routes plus SITME routes, stops and transfers", () => {
+  assert.equal(net.routes.filter((r) => !r.data.system).length, 45);
+  const sitme = net.routes.filter((r) => r.data.system === "SITME");
+  assert.ok(sitme.length >= 3);
+  for (const r of sitme) {
+    assert.ok(r.data.approx && r.data.source && r.data.sourceDate, `SITME ${r.id} carries its source`);
+    assert.ok(r.loop, `SITME ${r.id} is a loop`);
+  }
   assert.ok(net.routes.every((r) => r.stops.length > 5));
   assert.ok(net.transfers.size > 30);
 });
@@ -211,4 +217,10 @@ test("synthetic circular loop: wrap-around and direction are exact", () => {
   assert.ok(Math.abs(leg.meters - arc(240)) < 250, `reverse ${leg.meters} ~ ${arc(240).toFixed(0)}`);
   // the walking alternative is reported
   assert.ok(res.walkOnly.meters > 0 && res.walkOnly.minutes > 0);
+});
+
+test("SITME P16N serves Portal Piedecuesta -> Estación UIS with one bus", () => {
+  const o = { lat: 7.0021, lng: -73.0555 }, d = { lat: 7.1372, lng: -73.1222 };
+  const res = planTrips(net, o, d, ALL);
+  assert.ok(res.options.some((x) => x.buses === 1 && x.legs.some((l) => l.routeId === "P16N" || l.routeId === "P16S")));
 });

@@ -111,6 +111,39 @@ def color_for(i):
     return "#%02x%02x%02x" % (round(r * 255), round(g * 255), round(b * 255))
 
 
+SITME_COLORS = ["#0f7a3d", "#1f8f55", "#2b6e3f", "#3c8a2e", "#11734f"]
+
+
+def sitme_routes():
+    """SITME routes traced by tools/build_sitme.py from their published itinerary (approximate)."""
+    spec_p, traces_p = RAW / "sitme.json", RAW / "sitme_traces.json"
+    if not spec_p.exists() or not traces_p.exists():
+        return []
+    spec = json.loads(spec_p.read_text(encoding="utf-8"))
+    traces = json.loads(traces_p.read_text(encoding="utf-8"))
+    out = []
+    for i, r in enumerate(spec["routes"]):
+        pts = traces[r["id"]]
+        simp = simplify(pts, TOL_M)
+        length = sum(hav(pts[k], pts[k + 1]) for k in range(len(pts) - 1)) / 1000
+        out.append({
+            "id": r["id"], "code": r["code"], "name": r["name"],
+            "company": r["company"], "terminal": r.get("terminal"),
+            "signIda": None, "signRegreso": None,
+            "itinerary": r["itinerary"],
+            "lengthKm": round(length),
+            "freqPeak": r.get("freqPeak"), "freqValley": r.get("freqValley"), "freqLow": r.get("freqLow"),
+            "firstDeparture": r.get("firstDeparture"), "lastDeparture": r.get("lastDeparture"),
+            "integrated": True,
+            "color": SITME_COLORS[i % len(SITME_COLORS)],
+            "loop": hav(pts[0], pts[-1]) < 150,
+            "system": "SITME", "approx": True,
+            "source": r["source"], "sourceDate": r["sourceDate"],
+            "coords": [[round(a, 5), round(b, 5)] for a, b in simp],
+        })
+    return out
+
+
 def main():
     raw = json.loads((RAW / "amb_routes.json").read_text(encoding="utf-8"))
     routes, before, after = [], 0, 0
@@ -142,7 +175,8 @@ def main():
             "coords": coords,
         })
     assert len(routes) == 45
-    assert len({x["id"] for x in routes}) == 45
+    routes += sitme_routes()
+    assert len({x["id"] for x in routes}) == len(routes)
     assert all(len(x["coords"]) > 1 for x in routes)
     out = {"generated": datetime.date.today().isoformat(), "source": SOURCE, "routes": routes}
     p = ROOT / "data" / "routes.json"

@@ -5,3 +5,4 @@ __pycache__/
 .DS_Store
 Thumbs.db
 data/raw/osm/walk.json
+data/raw/osm/drive.json

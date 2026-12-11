@@ -338,6 +338,8 @@ a { color: var(--green-700); text-underline-offset: 2px; }
 .rdetail-name { font: 800 24px/1.1 var(--font-head); letter-spacing: -.03em; color: var(--green-900); }
 .rdetail-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .note { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 12px; background: var(--green-100); color: var(--green-900); font-size: 14px; }
+.note--warn { background: var(--sun-100); color: #5A4100; align-items: flex-start; }
+.note--warn a { color: inherit; font-weight: 700; }
 .kvs { display: grid; background: #fff; border: 1.5px solid var(--line); border-radius: var(--r-lg); overflow: hidden; }
 .kv { padding: 11px 14px; }
 .kv + .kv { border-top: 1px solid var(--line); }

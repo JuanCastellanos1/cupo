@@ -12,7 +12,8 @@ Abrir http://localhost:8080 (necesita servidor: no funciona abriendo el archivo 
 ## Datos
 - Fuente: https://www.amb.gov.co/rutas-publico-colectivo-complementario/ (45 rutas).
 - El trazado de cada ruta sale del mapa de Google My Maps embebido en esa página (export KML) → `data/raw/kml/`.
-- Regenerar `data/routes.json`: `py -3 tools/build_data.py`
+- Rutas SITME (Metrolínea): Metrolínea no publica trazados (su visor de rutas no carga datos). `data/raw/sitme.json` guarda el recorrido oficial publicado y puntos de referencia; `py -3 tools/build_sitme.py [--fetch]` une esos puntos por la red vial de OSM respetando sentidos viales → `data/raw/sitme_traces.json`. En la app salen como «SITME · Trazado aproximado» con enlace a la fuente. Solo se incluyen rutas con recorrido publicado y confirmadas en 2025-2026 (PTB, P16N, P16S).
+- Regenerar `data/routes.json` (45 rutas AMB + SITME): `py -3 tools/build_data.py`
 - Red peatonal `data/walk.json` (OpenStreetMap, ODbL): `py -3 tools/build_walk.py --fetch` (descarga de Overpass; sin `--fetch` reusa `data/raw/osm/walk.json`, que no se versiona). Las caminatas se miden y dibujan por calles, andenes, escaleras y puentes; si no carga, se estiman en línea recta.
 
 ## Pruebas del motor de rutas
@@ -30,4 +31,4 @@ node --test
 - Tiempos aproximados (bus 17 km/h, caminar 4,5 km/h sin contar pendientes, espera = mitad de la frecuencia publicada).
 - Las caminatas dependen de qué tan completo esté OpenStreetMap: un sendero que no esté mapeado no se usa.
 - Se asume que el orden del trazado KML es el sentido de circulación.
-- No incluye Metrolínea (troncales), solo el transporte colectivo complementario publicado por el AMB.
+- Del SITME solo están PTB, P16N y P16S. Faltan rutas sin recorrido publicado (P1, P2, P3, P8, P10, P14, RD15, RD27, RDF, AP9, PTN, P17, R17, R50, Ciudad Norte…) y las troncales de Metrolínea.

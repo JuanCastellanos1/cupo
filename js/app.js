@@ -288,7 +288,7 @@ function render() {
 
 function updateSummary() {
   let t;
-  if (state.tab === 'routes') t = state.routeId ? `Ruta ${codeOf(state.routeId)}` : `${state.routes.length} rutas del AMB`;
+  if (state.tab === 'routes') t = state.routeId ? `Ruta ${codeOf(state.routeId)}` : `${state.routes.length} rutas`;
   else if (state.status === 'results') {
     const o = state.options[state.selected] || state.options[0];
     t = state.selected === 'walk' ? 'Ir caminando' : `${fmtMin(o.totalMin)} min · ${o.buses} ${plural(o.buses, 'bus', 'buses')} · ${state.options.length} ${plural(state.options.length, 'opción', 'opciones')}`;
@@ -450,8 +450,11 @@ function stepsList(o) {
 // ---------------------------------------------------------------- routes tab
 function sortedRoutes() {
   return [...state.routes].sort((a, b) => {
-    const na = parseInt(a.code, 10);
-    const nb = parseInt(b.code, 10);
+    // AMB routes by number first, then SITME routes (codes like PTB, P16N) alphabetically
+    const sa = a.system ? 1 : 0, sb = b.system ? 1 : 0;
+    if (sa !== sb) return sa - sb;
+    const na = parseInt(a.code, 10) || 0;
+    const nb = parseInt(b.code, 10) || 0;
     return na - nb || String(a.code).localeCompare(String(b.code));
   });
 }
@@ -464,10 +467,10 @@ function renderRouteList() {
       routeChip(r.id),
       h('span', { class: 'route-item-txt' },
         h('strong', null, r.name),
-        h('span', null, [r.company, r.freqPeak ? `cada ${r.freqPeak} min` : null].filter(Boolean).join(' · '))),
+        h('span', null, [r.system ? 'SITME' : r.company, r.freqPeak ? `cada ${r.freqPeak} min` : null, r.approx ? 'trazado aproximado' : null].filter(Boolean).join(' · '))),
       icon('chevron', { size: 18, cls: 'route-item-chev' })))));
   $('routeFilterInfo').textContent = state.routes.length
-    ? (q ? `${list.length} ${plural(list.length, 'ruta encontrada', 'rutas encontradas')}` : `${state.routes.length} rutas del AMB. Toca una para verla en el mapa.`)
+    ? (q ? `${list.length} ${plural(list.length, 'ruta encontrada', 'rutas encontradas')}` : `${state.routes.length} rutas del AMB y del SITME. Toca una para verla en el mapa.`)
     : 'Cargando rutas…';
   if (state.routes.length && !list.length) ui.routeList.replaceChildren(h('li', { class: 'muted pad' }, 'No hay rutas con esa búsqueda.'));
 }
@@ -490,9 +493,14 @@ function openRoute(id) {
       h('div', null,
         h('h2', { class: 'rdetail-name' }, r.name),
         h('p', { class: 'rdetail-badges' },
-          r.integrated ? h('span', { class: 'tag tag--fewest' }, 'Integrada') : null,
+          r.system ? h('span', { class: 'tag tag--fewest' }, r.system) : null,
+          r.integrated && !r.system ? h('span', { class: 'tag tag--fewest' }, 'Integrada') : null,
+          r.approx ? h('span', { class: 'tag tag--fast' }, 'Trazado aproximado') : null,
           h('span', { class: 'tag tag--soft' }, r.loop ? 'Circular' : 'Ida y regreso')))),
     h('p', { class: 'note' }, icon('info', { size: 16 }), 'Las flechas del mapa muestran el sentido del recorrido.'),
+    r.approx ? h('p', { class: 'note note--warn' }, icon('info', { size: 16 }),
+      h('span', null, 'Metrolínea no publica el mapa de esta ruta: la dibujamos por las calles de su recorrido oficial, así que puede variar en algunas cuadras. ',
+        r.source ? h('a', { href: r.source, target: '_blank', rel: 'noopener noreferrer' }, `Fuente (${r.sourceDate || 'ver'})`) : null)) : null,
     h('dl', { class: 'kvs' },
       row('Empresa', r.company),
       row('Terminal', r.terminal),

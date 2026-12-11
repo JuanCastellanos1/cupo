@@ -450,7 +450,7 @@ function stepsList(o) {
 // ---------------------------------------------------------------- routes tab
 function sortedRoutes() {
   return [...state.routes].sort((a, b) => {
-    // AMB routes by number first, then SITME routes (codes like PTB, P16N) alphabetically
+    // AMB routes by number first, then SITME routes (codes like P16N) alphabetically
     const sa = a.system ? 1 : 0, sb = b.system ? 1 : 0;
     if (sa !== sb) return sa - sb;
     const na = parseInt(a.code, 10) || 0;
@@ -499,7 +499,7 @@ function openRoute(id) {
           h('span', { class: 'tag tag--soft' }, r.loop ? 'Circular' : 'Ida y regreso')))),
     h('p', { class: 'note' }, icon('info', { size: 16 }), 'Las flechas del mapa muestran el sentido del recorrido.'),
     r.approx ? h('p', { class: 'note note--warn' }, icon('info', { size: 16 }),
-      h('span', null, 'Metrolínea no publica el mapa de esta ruta: la dibujamos por las calles de su recorrido oficial, así que puede variar en algunas cuadras. ',
+      h('span', null, 'El SITME no publica el mapa de esta ruta: la dibujamos por las calles de su recorrido oficial, así que puede variar en algunas cuadras. ',
         r.source ? h('a', { href: r.source, target: '_blank', rel: 'noopener noreferrer' }, `Fuente (${r.sourceDate || 'ver'})`) : null)) : null,
     h('dl', { class: 'kvs' },
       row('Empresa', r.company),

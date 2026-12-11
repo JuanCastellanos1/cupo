@@ -39,7 +39,8 @@ function checkOption(o, origin, dest) {
 test("network has 45 AMB routes plus SITME routes, stops and transfers", () => {
   assert.equal(net.routes.filter((r) => !r.data.system).length, 45);
   const sitme = net.routes.filter((r) => r.data.system === "SITME");
-  assert.ok(sitme.length >= 3);
+  assert.ok(sitme.length >= 2);
+  assert.ok(!sitme.some((r) => r.id === "PTB"), "PTB was retired on 2026-05-31");
   for (const r of sitme) {
     assert.ok(r.data.approx && r.data.source && r.data.sourceDate, `SITME ${r.id} carries its source`);
     assert.ok(r.loop, `SITME ${r.id} is a loop`);

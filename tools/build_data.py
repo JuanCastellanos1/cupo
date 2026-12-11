@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Build data/routes.json from data/raw (stdlib only)."""
+import json, math, re, colorsys, datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+RAW = ROOT / "data" / "raw"
+SOURCE = "https://www.amb.gov.co/rutas-publico-colectivo-complementario/"
+TOL_M = 6.0
+R = 6371008.8
+
+
+def hav(a, b):
+    p1, p2 = math.radians(a[0]), math.radians(b[0])
+    dp = p2 - p1
+    dl = math.radians(b[1] - a[1])
+    h = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * R * math.asin(math.sqrt(h))
+
+
+def simplify(pts, tol):
+    """Iterative Douglas-Peucker in a local equirectangular projection (meters)."""
+    lat0 = math.radians(sum(p[0] for p in pts) / len(pts))
+    k = math.pi / 180 * R
+    xy = [(p[1] * k * math.cos(lat0), p[0] * k) for p in pts]
+    keep = [False] * len(pts)
+    keep[0] = keep[-1] = True
+    stack = [(0, len(pts) - 1)]
+    while stack:
+        i, j = stack.pop()
+        if j <= i + 1:
+            continue
+        x1, y1 = xy[i]
+        x2, y2 = xy[j]
+        dx, dy = x2 - x1, y2 - y1
+        L2 = dx * dx + dy * dy
+        best, bi = -1.0, -1
+        for m in range(i + 1, j):
+            px, py = xy[m]
+            if L2 == 0:
+                d = math.hypot(px - x1, py - y1)
+            else:
+                t = max(0, min(1, ((px - x1) * dx + (py - y1) * dy) / L2))
+                d = math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+            if d > best:
+                best, bi = d, m
+        if best > tol:
+            keep[bi] = True
+            stack.append((i, bi))
+            stack.append((bi, j))
+    return [p for p, kf in zip(pts, keep) if kf]
+
+
+def parse_kml(path):
+    txt = path.read_text(encoding="utf-8")
+    m = re.search(r"<coordinates>(.*?)</coordinates>", txt, re.S)
+    pts = []
+    for tup in m.group(1).split():
+        v = tup.split(",")
+        if len(v) >= 2:
+            pts.append([float(v[1]), float(v[0])])
+    return pts
+
+
+def to_int(s):
+    try:
+        return int(round(float(str(s).replace(",", "."))))
+    except (TypeError, ValueError):
+        return None
+
+
+def fmt_time(s):
+    if not s:
+        return None
+    m = re.match(r"\s*(\d{1,2}):(\d{2})(?::\d{2})?\s*([AP]M)", s, re.I)
+    return f"{int(m.group(1))}:{m.group(2)} {m.group(3).upper()}" if m else s.strip()
+
+
+SMALL = {"de", "del", "la", "las", "los", "y", "el", "en", "a", "con"}
+UPPER = {"uis", "inem", "ii", "iii", "cc", "hus", "k33", "cra"}
+
+
+def title_case(s):
+    words = re.split(r"(\s+|-|–)", s.lower())
+    out, first = [], True
+    for w in words:
+        if w.strip() and w not in "-–":
+            if w in UPPER:
+                out.append(w.upper())
+            elif not first and w in SMALL:
+                out.append(w)
+            else:
+                out.append(w[:1].upper() + w[1:])
+            first = False
+        else:
+            out.append(w)
+    return "".join(out)
+
+
+def clean_name(ruta):
+    ruta = re.sub(r"\(\s*INTEGRADA\s*\)", "", ruta, flags=re.I)
+    ruta = re.sub(r"\s+", " ", ruta).strip(" -–")
+    return title_case(ruta)
+
+
+def color_for(i):
+    h = (i * 137.508) % 360 / 360
+    l = 0.36 + 0.12 * ((i * 7) % 5) / 4  # 0.36..0.48
+    s = 0.62 + 0.18 * ((i * 3) % 4) / 3
+    r, g, b = colorsys.hls_to_rgb(h, l, s)
+    return "#%02x%02x%02x" % (round(r * 255), round(g * 255), round(b * 255))
+
+
+def main():
+    raw = json.loads((RAW / "amb_routes.json").read_text(encoding="utf-8"))
+    routes, before, after = [], 0, 0
+    for i, r in enumerate(raw):
+        f = r.get("fields", {})
+        code = f.get("CÓDIGO", "").strip()
+        rid = re.sub(r"\s+", "", code)
+        pts = parse_kml(RAW / "kml" / f"r_{rid}.kml")
+        before += len(pts)
+        simp = simplify(pts, TOL_M)
+        after += len(simp)
+        coords = [[round(p[0], 5), round(p[1], 5)] for p in simp]
+        ruta = f.get("RUTA") or r["title"]
+        routes.append({
+            "id": rid, "code": code, "name": clean_name(ruta),
+            "company": f.get("EMPRESA"), "terminal": f.get("TERMINAL"),
+            "signIda": f.get("CARTEL DE RUTA IDA"),
+            "signRegreso": f.get("CARTEL DE RUTA REGRESO"),
+            "itinerary": f.get("RECORRIDO"),
+            "lengthKm": to_int(f.get("LONGITUD (Kms.)")),
+            "freqPeak": to_int(f.get("FRECUENCIA PICO")),
+            "freqValley": to_int(f.get("FRECUENCIA VALLE")),
+            "freqLow": to_int(f.get("FRECUENCIA VALLE|BAJA DEMANDA")),
+            "firstDeparture": fmt_time(f.get("PRIMER DESPACHO")),
+            "lastDeparture": fmt_time(f.get("ULTIMO DESPACHO")),
+            "integrated": "INTEGRADA" in (r["title"] + ruta).upper(),
+            "color": color_for(i),
+            "loop": hav(pts[0], pts[-1]) < 150,
+            "coords": coords,
+        })
+    assert len(routes) == 45
+    assert len({x["id"] for x in routes}) == 45
+    assert all(len(x["coords"]) > 1 for x in routes)
+    out = {"generated": datetime.date.today().isoformat(), "source": SOURCE, "routes": routes}
+    p = ROOT / "data" / "routes.json"
+    p.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    print(f"routes={len(routes)} points {before} -> {after} size={p.stat().st_size/1024:.0f} KB "
+          f"loops={sum(x['loop'] for x in routes)} colors={len({x['color'] for x in routes})}")
+
+
+if __name__ == "__main__":
+    main()

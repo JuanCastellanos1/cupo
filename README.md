@@ -1,0 +1,31 @@
+# Cupo · Llega con menos buses
+
+Planificador de viajes en bus para el Área Metropolitana de Bucaramanga (Bucaramanga, Floridablanca, Girón, Piedecuesta).
+Escribe de dónde sales y a dónde vas: Cupo te muestra primero el viaje con menos buses y luego el más rápido.
+
+## Correr en local
+```
+py -3 -m http.server 8080
+```
+Abrir http://localhost:8080 (necesita servidor: no funciona abriendo el archivo directo).
+
+## Datos
+- Fuente: https://www.amb.gov.co/rutas-publico-colectivo-complementario/ (45 rutas).
+- El trazado de cada ruta sale del mapa de Google My Maps embebido en esa página (export KML) → `data/raw/kml/`.
+- Regenerar `data/routes.json`: `py -3 tools/build_data.py`
+
+## Pruebas del motor de rutas
+```
+node --test
+```
+
+## Estructura
+- `index.html`, `css/styles.css`
+- `js/app.js` (UI), `js/router.js` (motor de rutas, sin DOM), `js/mapview.js` (Leaflet), `js/combobox.js`, `js/geocode.js` (Photon + Nominatim), `js/address.js` + `data/streets.json` (direcciones colombianas; `tools/build_streets.py`), `js/places.js`, `js/sheet.js`, `js/dom.js`
+- `SPEC.md`: especificación completa.
+
+## Limitaciones
+- Las rutas complementarias paran a demanda: no hay paraderos oficiales, se usan puntos cada ~120 m sobre el trazado.
+- Tiempos aproximados (bus 17 km/h, caminar 4,5 km/h, espera = mitad de la frecuencia publicada).
+- Se asume que el orden del trazado KML es el sentido de circulación.
+- No incluye Metrolínea (troncales), solo el transporte colectivo complementario publicado por el AMB.

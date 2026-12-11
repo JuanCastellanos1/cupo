@@ -1,0 +1,214 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { buildNetwork, planTrips, haversine } from "../js/router.js";
+
+const data = JSON.parse(readFileSync(new URL("../data/routes.json", import.meta.url), "utf8"));
+const net = buildNetwork(data.routes);
+const NOW = new Date(2026, 0, 12, 10, 30); // valley hour
+const ALL = { now: NOW, maxOptions: 100 };
+
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
+}
+const stopPt = (r, i) => ({ lat: r.stops[i].lat, lng: r.stops[i].lng });
+const sIndex = (r, s) => Math.min(r.stops.length - 1, Math.max(0, Math.round(s / (r.lineLen / (r.stops.length - 1)))));
+const near = (a, b, m) => haversine({ lat: a[0] ?? a.lat, lng: a[1] ?? a.lng }, { lat: b[0] ?? b.lat, lng: b[1] ?? b.lng }) <= m;
+
+function checkOption(o, origin, dest) {
+  assert.equal(o.legs[0].type, "walk");
+  assert.equal(o.legs.at(-1).type, "walk");
+  assert.deepEqual(o.legs[0].from, origin);
+  assert.deepEqual(o.legs.at(-1).to, dest);
+  assert.equal(o.legs.filter((l) => l.type === "bus").length, o.buses);
+  for (let k = 0; k + 1 < o.legs.length; k++) {
+    const a = o.legs[k].to, b = o.legs[k + 1].from;
+    if (o.legs[k].type === "bus") assert.deepEqual(a, b); // walk starts where the bus ended
+    else assert.deepEqual(a, b);
+  }
+  for (const l of o.legs) {
+    if (l.type !== "bus") continue;
+    assert.ok(near(l.path[0], l.from, 5), "path starts at boarding point");
+    assert.ok(near(l.path.at(-1), l.to, 5), "path ends at alighting point");
+  }
+  const sum = o.walkMin + o.rideMin + o.waitMin;
+  assert.ok(Math.abs(sum - o.totalMin) < 0.3, "totals add up");
+}
+
+test("network has 45 routes, stops and transfers", () => {
+  assert.equal(net.routes.length, 45);
+  assert.ok(net.routes.every((r) => r.stops.length > 5));
+  assert.ok(net.transfers.size > 30);
+});
+
+test("direct trip along one route returns a 1-bus option first", () => {
+  let checked = 0;
+  for (const r of net.routes.slice(0, 20)) {
+    const i = Math.round(r.stops.length * 0.2), j = i + Math.round(2500 / 120);
+    if (j >= r.stops.length) continue;
+    const o = stopPt(r, i), d = stopPt(r, j);
+    const res = planTrips(net, o, d, ALL);
+    assert.ok(res.options.length > 0, "route " + r.id);
+    assert.equal(res.options[0].buses, 1, "route " + r.id);
+    assert.ok(res.options[0].tags.includes("fewest"));
+    assert.ok(res.options.some((x) => x.tags.includes("fastest")));
+    for (const x of res.options) checkOption(x, o, d);
+    assert.ok(res.options.some((x) => x.legs.some((l) => l.routeId === r.id)), "includes route itself");
+    checked++;
+  }
+  assert.ok(checked >= 15);
+});
+
+test("trip needing a transfer returns 2 buses", () => {
+  const rand = rng(7);
+  let found = null;
+  for (let n = 0; n < 4000 && !found; n++) {
+    const A = net.routes[Math.floor(rand() * 45)], B = net.routes[Math.floor(rand() * 45)];
+    if (A === B) continue;
+    const o = stopPt(A, Math.floor(rand() * A.stops.length));
+    const d = stopPt(B, Math.floor(rand() * B.stops.length));
+    if (haversine(o, d) < 3000) continue;
+    const res = planTrips(net, o, d, ALL);
+    if (res.options.length && res.options[0].buses === 2) found = { o, d, res };
+  }
+  assert.ok(found, "found a transfer-only pair");
+  const best = found.res.options[0];
+  assert.equal(best.legs.filter((l) => l.type === "bus").length, 2);
+  assert.ok(best.legs[2].type === "walk" && best.legs[2].meters <= 300 + 1, "transfer walk <= 300 m");
+  assert.ok(found.res.options.every((x) => x.buses >= 2));
+  for (const x of found.res.options) checkOption(x, found.o, found.d);
+});
+
+// forward-ride consistency: a bus leg must equal the distance travelled FORWARD along the route
+function checkForward(l) {
+  const r = net.byId.get(l.routeId);
+  const idx = (p) => r.stops.map((s, i) => (haversine(s, p) < 1 ? i : -1)).filter((i) => i >= 0);
+  const I = idx(l.from), J = idx(l.to);
+  assert.ok(I.length && J.length, "leg endpoints are stops");
+  const ok = I.some((i) => J.some((j) => {
+    if (i === j) return false;
+    const fwd = j > i ? r.stops[j].s - r.stops[i].s : r.loop ? r.total - r.stops[i].s + r.stops[j].s : -1;
+    return fwd > 0 && Math.abs(fwd - l.meters) <= 1;
+  }));
+  assert.ok(ok, "ride on " + l.routeId + " follows travel direction");
+  let len = 0;
+  for (let k = 1; k < l.path.length; k++) len += haversine({ lat: l.path[k - 1][0], lng: l.path[k - 1][1] }, { lat: l.path[k][0], lng: l.path[k][1] });
+  assert.ok(Math.abs(len - l.meters) < 120, `path length ${len.toFixed(0)} ~ meters ${l.meters}`);
+}
+
+test("direction is respected (never rides backwards)", () => {
+  // 1. non-loop routes: the reverse hop can never be ridden on that route
+  const nonLoops = net.routes.filter((x) => !x.loop);
+  assert.ok(nonLoops.length >= 1);
+  for (const r of nonLoops) {
+    const i = Math.round(r.stops.length * 0.3), j = i + Math.round(2000 / 120);
+    const a = stopPt(r, i), b = stopPt(r, j);
+    assert.ok(planTrips(net, a, b, ALL).options.some((x) => x.buses === 1 && x.legs[1].routeId === r.id));
+    const rev = planTrips(net, b, a, ALL);
+    assert.ok(!rev.options.some((x) => x.buses === 1 && x.legs[1].routeId === r.id), "no backwards ride on " + r.id);
+  }
+  // 2. every bus leg of many random trips equals the forward distance along its route
+  const rand = rng(99);
+  let legs = 0;
+  for (let n = 0; n < 60; n++) {
+    const A = net.routes[Math.floor(rand() * 45)], B = net.routes[Math.floor(rand() * 45)];
+    const o = stopPt(A, Math.floor(rand() * A.stops.length)), d = stopPt(B, Math.floor(rand() * B.stops.length));
+    for (const x of planTrips(net, o, d, { now: NOW }).options)
+      for (const l of x.legs) if (l.type === "bus") { checkForward(l); legs++; }
+  }
+  assert.ok(legs > 100);
+  // 3. reverse of a forward hop on a loop: any same-route option is a valid forward ride (never the short backwards hop)
+  const r = net.routes.find((x) => x.loop && x.total > 15000);
+  const i = Math.round(r.stops.length * 0.3), j = i + Math.round(2000 / 120);
+  const rev = planTrips(net, stopPt(r, j), stopPt(r, i), ALL);
+  for (const x of rev.options) for (const l of x.legs) if (l.type === "bus") checkForward(l);
+});
+
+test("loop wrap-around produces a continuous path", () => {
+  const loops = net.routes.filter((r) => r.loop && r.total > 12000);
+  let found = 0;
+  for (const r of loops) {
+    const i = sIndex(r, r.lineLen - 1500), j = sIndex(r, 1500);
+    const o = stopPt(r, i), d = stopPt(r, j);
+    const res = planTrips(net, o, d, ALL);
+    const opt = res.options.find((x) => x.buses === 1 && x.legs[1].routeId === r.id && x.legs[1].path.some((p) => near(p, r.pts[0], 1)));
+    if (!opt) continue;
+    found++;
+    const leg = opt.legs[1];
+    assert.ok(leg.meters > 1200 && leg.meters < 4200, `wrap length ${leg.meters} on ${r.id}`);
+    for (let k = 1; k < leg.path.length; k++)
+      assert.ok(near(leg.path[k - 1], leg.path[k], 1000), "continuous path on " + r.id);
+    checkForward(leg);
+    checkOption(opt, o, d);
+  }
+  assert.ok(found >= 1, "wrap-around option found on " + found + " loops");
+});
+
+test("planTrips < 300 ms for 20 random AMB pairs; legs bracket origin/destination", () => {
+  const rand = rng(42);
+  const pt = () => ({ lat: 6.95 + rand() * 0.2, lng: -73.18 + rand() * 0.13 });
+  planTrips(net, pt(), pt(), { now: NOW }); // warm up
+  let max = 0, withOptions = 0;
+  for (let n = 0; n < 20; n++) {
+    const o = pt(), d = pt();
+    const t0 = performance.now();
+    const res = planTrips(net, o, d, { now: NOW });
+    const dt = performance.now() - t0;
+    max = Math.max(max, dt);
+    assert.ok(dt < 300, `pair ${n} took ${dt.toFixed(0)} ms`);
+    assert.ok(res.options.length <= 5);
+    assert.ok(res.walkOnly.meters > 0);
+    if (res.options.length) withOptions++;
+    for (const x of res.options) checkOption(x, o, d);
+    for (let k = 1; k < res.options.length; k++) {
+      const a = res.options[k - 1], b = res.options[k];
+      assert.ok(a.buses < b.buses || (a.buses === b.buses && a.totalMin <= b.totalMin), "sorted");
+    }
+  }
+  console.log(`# max planTrips ${max.toFixed(0)} ms, ${withOptions}/20 pairs had options`);
+  assert.ok(withOptions >= 3);
+});
+
+test("trips between points near routes are almost always solvable", () => {
+  const rand = rng(5);
+  const jit = (r) => {
+    const st = r.stops[Math.floor(rand() * r.stops.length)];
+    return { lat: st.lat + (rand() - 0.5) * 0.006, lng: st.lng + (rand() - 0.5) * 0.006 };
+  };
+  let ok = 0, max = 0;
+  for (let n = 0; n < 40; n++) {
+    const o = jit(net.routes[Math.floor(rand() * 45)]), d = jit(net.routes[Math.floor(rand() * 45)]);
+    const t0 = performance.now();
+    const res = planTrips(net, o, d, { now: NOW });
+    max = Math.max(max, performance.now() - t0);
+    if (res.options.length) ok++;
+    for (const x of res.options) checkOption(x, o, d);
+  }
+  console.log(`# near-route trips solved ${ok}/40, max ${max.toFixed(0)} ms`);
+  assert.ok(ok >= 36);
+  assert.ok(max < 300);
+});
+
+test("synthetic circular loop: wrap-around and direction are exact", () => {
+  const c = { lat: 7.1, lng: -73.12 }, R = 1200;
+  const at = (deg) => [c.lat + (R / 110574) * Math.sin((deg * Math.PI) / 180), c.lng + (R / (111320 * Math.cos(c.lat * Math.PI / 180))) * Math.cos((deg * Math.PI) / 180)];
+  const coords = [];
+  for (let d = 0; d <= 360; d += 2) coords.push(at(d).map((v) => +v.toFixed(5)));
+  const loopNet = buildNetwork([{ id: "L", code: "L", name: "Loop", color: "#000", loop: true, freqPeak: 6, freqValley: 10, coords }]);
+  const arc = (deg) => (2 * Math.PI * R * deg) / 360;
+  const P = (d) => ({ lat: at(d)[0], lng: at(d)[1] });
+  // forward over the seam: 300 deg -> 60 deg (120 deg of travel)
+  let res = planTrips(loopNet, P(300), P(60), { now: NOW });
+  let leg = res.options[0].legs[1];
+  assert.equal(res.options[0].buses, 1);
+  assert.ok(Math.abs(leg.meters - arc(120)) < 250, `forward over seam ${leg.meters} ~ ${arc(120).toFixed(0)}`);
+  assert.ok(leg.path.some((p) => near(p, coords[0], 1)), "crosses the seam");
+  for (let k = 1; k < leg.path.length; k++) assert.ok(near(leg.path[k - 1], leg.path[k], 200));
+  // reverse: 60 -> 300 must ride the long way (240 deg), never the 120 deg shortcut backwards
+  res = planTrips(loopNet, P(60), P(300), { now: NOW });
+  leg = res.options[0].legs[1];
+  assert.ok(Math.abs(leg.meters - arc(240)) < 250, `reverse ${leg.meters} ~ ${arc(240).toFixed(0)}`);
+  // the walking alternative is reported
+  assert.ok(res.walkOnly.meters > 0 && res.walkOnly.minutes > 0);
+});

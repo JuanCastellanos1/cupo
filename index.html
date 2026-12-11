@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="es-CO">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Cupo · Llega con menos buses en Bucaramanga</title>
+  <meta name="description" content="Cupo te dice qué buses del AMB tomar en Bucaramanga, Floridablanca, Girón y Piedecuesta, cuánto caminar y cuánto esperar. Llega con menos buses.">
+  <meta name="theme-color" content="#0B3D33">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 44'%3E%3Cpath d='M10 4H34a6 6 0 0 1 6 6v7.5a4.5 4.5 0 0 0 0 9V34a6 6 0 0 1-6 6H10a6 6 0 0 1-6-6v-7.5a4.5 4.5 0 0 0 0-9V10a6 6 0 0 1 6-6z' fill='%23FFC629'/%3E%3Cpath d='M12 31c0-7 5-6 9-10s3-8 11-8' fill='none' stroke='%230B3D33' stroke-width='3.4' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='31' r='3.4' fill='%230B3D33'/%3E%3Ccircle cx='32' cy='13' r='4' fill='%23fff' stroke='%230F6B55' stroke-width='3'/%3E%3C/svg%3E">
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Bricolage+Grotesque:opsz,wght@12..96,700..800&display=swap">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <a class="skip" href="#results">Saltar a los resultados</a>
+  <div id="live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+  <div class="app" id="app">
+    <div class="sidebar">
+
+      <section class="search-card" id="searchCard" aria-label="Planear tu viaje">
+        <div class="brand-row">
+          <a class="brand" href="./" aria-label="Cupo, inicio">
+            <svg class="brand-mark" viewBox="0 0 44 44" width="34" height="34" aria-hidden="true" focusable="false">
+              <path d="M10 4H34a6 6 0 0 1 6 6v7.5a4.5 4.5 0 0 0 0 9V34a6 6 0 0 1-6 6H10a6 6 0 0 1-6-6v-7.5a4.5 4.5 0 0 0 0-9V10a6 6 0 0 1 6-6z" fill="#FFC629"/>
+              <path d="M12 31c0-7 5-6 9-10s3-8 11-8" fill="none" stroke="#0B3D33" stroke-width="3.4" stroke-linecap="round"/>
+              <circle cx="12" cy="31" r="3.4" fill="#0B3D33"/>
+              <circle cx="32" cy="13" r="4" fill="#fff" stroke="#0F6B55" stroke-width="3"/>
+            </svg>
+            <span class="wordmark">cupo</span>
+          </a>
+          <span class="tagline">Llega con menos buses.</span>
+        </div>
+
+        <form id="searchForm" class="fields" autocomplete="off" novalidate>
+          <div class="rail" aria-hidden="true">
+            <span class="rail-dot"></span>
+            <span class="rail-line"></span>
+            <svg class="rail-pin" viewBox="0 0 24 24" width="18" height="18"><path d="M12 22s-7-6.2-7-12a7 7 0 0 1 14 0c0 5.8-7 12-7 12z" fill="#D64545"/><circle cx="12" cy="10" r="2.6" fill="#fff"/></svg>
+          </div>
+
+          <div class="field" data-kind="origin">
+            <label class="sr-only" for="originInput">Origen</label>
+            <div class="control">
+              <input id="originInput" type="text" role="combobox" aria-expanded="false" aria-controls="originList" aria-autocomplete="list" aria-haspopup="listbox" placeholder="¿Desde dónde sales?" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="next">
+              <span class="btns">
+                <button type="button" class="icon-btn" id="clearOrigin" aria-label="Borrar origen" hidden></button>
+                <button type="button" class="icon-btn icon-btn--accent" id="locateBtn" aria-label="Usar mi ubicación como origen" title="Usar mi ubicación"></button>
+              </span>
+            </div>
+            <ul id="originList" class="suggest" role="listbox" aria-label="Sugerencias de origen" hidden></ul>
+          </div>
+
+          <div class="field" data-kind="dest">
+            <label class="sr-only" for="destInput">Destino</label>
+            <div class="control">
+              <input id="destInput" type="text" role="combobox" aria-expanded="false" aria-controls="destList" aria-autocomplete="list" aria-haspopup="listbox" placeholder="¿A dónde vas?" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+              <span class="btns">
+                <button type="button" class="icon-btn" id="clearDest" aria-label="Borrar destino" hidden></button>
+              </span>
+            </div>
+            <ul id="destList" class="suggest" role="listbox" aria-label="Sugerencias de destino" hidden></ul>
+          </div>
+
+          <button type="button" class="swap-btn" id="swapBtn" aria-label="Intercambiar origen y destino" title="Intercambiar"></button>
+        </form>
+      </section>
+
+      <section class="sheet" id="sheet" data-snap="peek" aria-label="Resultados">
+        <button type="button" class="sheet-handle" id="sheetHandle" aria-expanded="false" aria-controls="sheetBody">
+          <span class="grip" aria-hidden="true"></span>
+          <span class="sheet-summary" id="sheetSummary">Elige origen y destino</span>
+        </button>
+
+        <div class="tabs" role="tablist" aria-label="Secciones">
+          <button type="button" class="tab" role="tab" id="tabPlan" aria-selected="true" aria-controls="planPanel">Cómo llegar</button>
+          <button type="button" class="tab" role="tab" id="tabRoutes" aria-selected="false" aria-controls="routesPanel" tabindex="-1">Rutas <span class="count" id="routeCount">45</span></button>
+        </div>
+
+        <div class="sheet-body" id="sheetBody">
+          <div role="tabpanel" id="planPanel" aria-labelledby="tabPlan">
+            <div id="results" class="results" tabindex="-1"></div>
+          </div>
+
+          <div role="tabpanel" id="routesPanel" aria-labelledby="tabRoutes" hidden>
+            <div id="routesIndex">
+              <div class="route-search">
+                <label class="sr-only" for="routeFilter">Buscar ruta por número, nombre o barrio</label>
+                <input id="routeFilter" type="search" placeholder="Busca por número, nombre o barrio" autocomplete="off" spellcheck="false">
+              </div>
+              <p class="muted small" id="routeFilterInfo">Cargando rutas…</p>
+              <ul class="route-list" id="routeList"></ul>
+            </div>
+            <div id="routeDetail" hidden></div>
+          </div>
+
+          <footer class="foot">
+            <p>Datos de rutas: <a href="https://www.amb.gov.co/rutas-publico-colectivo-complementario/" target="_blank" rel="noopener noreferrer">Área Metropolitana de Bucaramanga (AMB)</a>. Tiempos aproximados: las rutas complementarias paran a demanda y el tráfico cambia.</p>
+            <p>Mapa © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>. Búsqueda © OpenStreetMap · <a href="https://photon.komoot.io" target="_blank" rel="noopener noreferrer">Photon</a>.</p>
+          </footer>
+        </div>
+      </section>
+    </div>
+
+    <main class="map-wrap">
+      <div id="map" role="application" aria-label="Mapa de rutas de bus. Toca un punto para elegirlo como origen o destino."></div>
+    </main>
+  </div>
+
+  <noscript><p class="noscript">Cupo necesita JavaScript para mostrar el mapa y calcular tus rutas.</p></noscript>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

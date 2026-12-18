@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Build data/routes.json from data/raw (stdlib only)."""
-import json, math, re, colorsys, datetime
+import json, math, re, sys, colorsys, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -144,14 +144,115 @@ def sitme_routes():
     return out
 
 
+EXTRA_DIR = ROOT / "privado" / "rutas_extra"  # local only, not in git
+EXTRA_SPEC, EXTRA_TRACES = EXTRA_DIR / "rutas_extra.json", EXTRA_DIR / "rutas_extra_traces.json"
+
+
+def load_extra():
+    """Extra routes and extensions traced from stop names (privado/rutas_extra, kept out of git)."""
+    if not EXTRA_SPEC.exists() or not EXTRA_TRACES.exists():
+        sys.exit("Faltan privado/rutas_extra/rutas_extra.json y rutas_extra_traces.json: sin ellos se perderían rutas.")
+    return (json.loads(EXTRA_SPEC.read_text(encoding="utf-8")),
+            json.loads(EXTRA_TRACES.read_text(encoding="utf-8")))
+
+
+def splice_extension(pts, ext):
+    """Insert an out-and-back spur (ext[0] is the anchor on the route) at the route point nearest to the anchor."""
+    i = min(range(len(pts)), key=lambda k: hav(pts[k], ext[0]))
+    return pts[: i + 1] + [list(p) for p in ext[1:]] + [list(p) for p in ext[-2::-1]] + pts[i + 1:]
+
+
+def extra_routes(first_color_index):
+    spec, traces = load_extra()
+    out = []
+    for i, r in enumerate(spec["routes"]):
+        pts = traces["routes"][r["id"]]
+        simp = simplify(pts, TOL_M)
+        length = sum(hav(pts[k], pts[k + 1]) for k in range(len(pts) - 1)) / 1000
+        if r.get("bidirectional"):
+            length /= 2
+        system = r.get("system")
+        out.append({
+            "id": r["id"], "code": r["code"], "name": r["name"],
+            "company": r["company"], "terminal": r.get("terminal"),
+            "signIda": None, "signRegreso": None,
+            "itinerary": r["itinerary"],
+            "lengthKm": round(length),
+            "freqPeak": r.get("freqPeak"), "freqValley": r.get("freqValley"), "freqLow": r.get("freqValley"),
+            "firstDeparture": r.get("firstDeparture"), "lastDeparture": r.get("lastDeparture"),
+            "integrated": bool(system),
+            "color": color_for(first_color_index + i),
+            "loop": hav(pts[0], pts[-1]) < 150,
+            **({"system": system} if system else {}),
+            "approx": True, "sourceName": "Paradas", "sourceDate": spec["sourceDate"],
+            "coords": [[round(a, 5), round(b, 5)] for a, b in simp],
+        })
+    return out
+
+
+COMMUNITY = RAW / "community.json"
+
+
+def community_apply(routes):
+    """Apply community suggestions (data/raw/community.json) in place. Returns (fixes, new, gone) counts."""
+    if not COMMUNITY.exists():
+        return 0, 0, 0
+    db = json.loads(COMMUNITY.read_text(encoding="utf-8"))
+    by_id = {r["id"]: r for r in routes}
+    nf = nn = ng = 0
+    for rid, e in (db.get("fixes") or {}).items():
+        r = by_id.get(rid)
+        if not r:
+            print(f"warning: community fix for unknown route {rid!r}, skipped")
+            continue
+        pts = e["coords"]
+        r["coords"] = [[round(a, 5), round(b, 5)] for a, b in simplify(pts, TOL_M)]
+        r["loop"] = bool(e.get("loop", r.get("loop")))
+        r["lengthKm"] = round(sum(hav(pts[k], pts[k + 1]) for k in range(len(pts) - 1)) / 1000)
+        r["community"] = {"date": e.get("date"), "comment": e.get("comment", ""), "suggestionId": e.get("suggestionId")}
+        nf += 1
+    base = len(routes)
+    for i, e in enumerate(db.get("routes") or []):
+        pts = e["coords"]
+        routes.append({
+            "id": e["id"], "code": e.get("code") or e["id"], "name": e["name"],
+            "company": e.get("company") or None, "terminal": None,
+            "signIda": None, "signRegreso": None,
+            "itinerary": e.get("comment") or None,
+            "lengthKm": round(sum(hav(pts[k], pts[k + 1]) for k in range(len(pts) - 1)) / 1000),
+            "freqPeak": None, "freqValley": None, "freqLow": None,
+            "firstDeparture": None, "lastDeparture": None,
+            "integrated": False,
+            "color": color_for(base + i),
+            "loop": bool(e.get("loop", False)),
+            "approx": True, "sourceName": "Comunidad", "sourceDate": e.get("date"),
+            "suggestionId": e.get("suggestionId"),
+            "coords": [[round(a, 5), round(b, 5)] for a, b in simplify(pts, TOL_M)],
+        })
+        nn += 1
+    for rid, e in (db.get("gone") or {}).items():
+        r = by_id.get(rid)
+        if not r:
+            print(f"warning: community gone for unknown route {rid!r}, skipped")
+            continue
+        r["gone"] = {"date": e.get("date"), "comment": e.get("comment", ""), "suggestionId": e.get("suggestionId")}
+        ng += 1
+    return nf, nn, ng
+
+
 def main():
-    raw = json.loads((RAW / "amb_routes.json").read_text(encoding="utf-8"))
+    raw =json.loads((RAW / "amb_routes.json").read_text(encoding="utf-8"))
+    mspec, mtraces = load_extra()
+    exts = {e["id"]: e for e in mspec["extensions"]}
     routes, before, after = [], 0, 0
     for i, r in enumerate(raw):
         f = r.get("fields", {})
         code = f.get("CÓDIGO", "").strip()
         rid = re.sub(r"\s+", "", code)
         pts = parse_kml(RAW / "kml" / f"r_{rid}.kml")
+        ext = exts.get(rid)
+        if ext:
+            pts = splice_extension(pts, mtraces["extensions"][rid])
         before += len(pts)
         simp = simplify(pts, TOL_M)
         after += len(simp)
@@ -174,8 +275,16 @@ def main():
             "loop": hav(pts[0], pts[-1]) < 150,
             "coords": coords,
         })
+        if ext:  # extension beyond the AMB route
+            routes[-1].update({
+                "name": ext["name"],
+                "itinerary": (routes[-1]["itinerary"] or "").rstrip() + "\nEXTENSIÓN: " + ext["itineraryAppend"],
+                "extNote": ext["note"], "sourceDate": mspec["sourceDate"],
+            })
     assert len(routes) == 45
     routes += sitme_routes()
+    routes += extra_routes(len(routes))
+    cf, cn, cg = community_apply(routes)
     assert len({x["id"] for x in routes}) == len(routes)
     assert all(len(x["coords"]) > 1 for x in routes)
     out = {"generated": datetime.date.today().isoformat(), "source": SOURCE, "routes": routes}
@@ -183,6 +292,7 @@ def main():
     p.write_text(json.dumps(out, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     print(f"routes={len(routes)} points {before} -> {after} size={p.stat().st_size/1024:.0f} KB "
           f"loops={sum(x['loop'] for x in routes)} colors={len({x['color'] for x in routes})}")
+    print(f"community: fixes={cf} new={cn} gone={cg}")
 
 
 if __name__ == "__main__":

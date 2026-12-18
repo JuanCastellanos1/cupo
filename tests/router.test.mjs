@@ -37,12 +37,12 @@ function checkOption(o, origin, dest) {
 }
 
 test("network has 45 AMB routes plus SITME routes, stops and transfers", () => {
-  assert.equal(net.routes.filter((r) => !r.data.system).length, 45);
+  assert.equal(net.routes.filter((r) => !r.data.system && !(r.data.approx && r.data.sourceName)).length, 45);
   const sitme = net.routes.filter((r) => r.data.system === "SITME");
   assert.ok(sitme.length >= 2);
   assert.ok(!sitme.some((r) => r.id === "PTB"), "PTB was retired on 2026-05-31");
   for (const r of sitme) {
-    assert.ok(r.data.approx && r.data.source && r.data.sourceDate, `SITME ${r.id} carries its source`);
+    assert.ok(r.data.approx && (r.data.source || r.data.sourceName === "Paradas") && r.data.sourceDate, `SITME ${r.id} carries its source or is traced from its stops`);
     assert.ok(r.loop, `SITME ${r.id} is a loop`);
   }
   assert.ok(net.routes.every((r) => r.stops.length > 5));
@@ -113,7 +113,10 @@ test("direction is respected (never rides backwards)", () => {
     const a = stopPt(r, i), b = stopPt(r, j);
     assert.ok(planTrips(net, a, b, ALL).options.some((x) => x.buses === 1 && x.legs[1].routeId === r.id));
     const rev = planTrips(net, b, a, ALL);
-    assert.ok(!rev.options.some((x) => x.buses === 1 && x.legs[1].routeId === r.id), "no backwards ride on " + r.id);
+    // a route that passes the same area twice in opposite directions (return leg, out-and-back spur) can
+    // legitimately be ridden "the other way": allow it when the route really passes both points in that order
+    const passes = (p, q) => r.stops.some((sp, m) => haversine(sp, p) < 750 && r.stops.slice(m + 1).some((sq) => haversine(sq, q) < 750));
+    if (!passes(b, a)) assert.ok(!rev.options.some((x) => x.buses === 1 && x.legs[1].routeId === r.id), "no backwards ride on " + r.id);
   }
   // 2. every bus leg of many random trips equals the forward distance along its route
   const rand = rng(99);
@@ -224,4 +227,21 @@ test("SITME P16N serves Portal Piedecuesta -> Estación UIS with one bus", () =>
   const o = { lat: 7.0021, lng: -73.0555 }, d = { lat: 7.1372, lng: -73.1222 };
   const res = planTrips(net, o, d, ALL);
   assert.ok(res.options.some((x) => x.buses === 1 && x.legs.some((l) => l.routeId === "P16N" || l.routeId === "P16S")));
+});
+
+test("extra routes traced from stops: new lines exist, are marked approximate and 17 / 36 reach the new stops", () => {
+  const byId = new Map(data.routes.map((r) => [r.id, r]));
+  for (const id of ["F1", "F2", "P1", "P2", "P3", "P8", "P10", "P14", "P18", "P19", "21A"]) {
+    const r = byId.get(id);
+    assert.ok(r, "route " + id + " present");
+    assert.ok(r.approx && r.sourceName === "Paradas" && !r.source && r.sourceDate, id + " is marked as traced from its stops");
+    assert.ok(r.loop && r.coords.length > 20, id + " is a traced closed loop");
+  }
+  const closeTo = (r, lat, lng, m) => r.coords.some(([a, b]) => haversine({ lat: a, lng: b }, { lat, lng }) <= m);
+  assert.ok(closeTo(byId.get("17"), 7.08089, -73.13477, 60), "17 reaches El Porvenir (Cl 104H x Kr 5)");
+  assert.ok(byId.get("17").extNote && !byId.get("17").source);
+  assert.ok(closeTo(byId.get("36"), 7.06136, -73.10562, 60), "36 runs along Cl 200 to Kr 13 (Montesol)");
+  // F1 links Floridablanca and Girón in one bus
+  const res = planTrips(net, { lat: 7.0655, lng: -73.0778 }, { lat: 7.0636, lng: -73.1677 }, ALL);
+  assert.ok(res.options.some((x) => x.buses === 1 && x.legs.some((l) => l.routeId === "F1" || l.routeId === "F2")), "Floridablanca -> Metro Girón in 1 bus on Flotax");
 });

@@ -533,8 +533,8 @@ function openRoute(id) {
       row('Cartel de regreso', r.signRegreso),
       row('Recorrido', r.itinerary)),
     h('div', { class: 'sg-cta' },
-      h('p', null, h('strong', null, '¿Esta ruta ya no pasa por aquí?'), ' Dibuja el recorrido correcto en el mapa y compártelo.'),
-      h('button', { type: 'button', class: 'btn btn--dark', onclick: () => suggest.startFix(r.id) }, icon('edit', { size: 18 }), 'Sugerir cambio')));
+      h('p', null, h('strong', null, '¿Algo está mal en esta ruta?'), ' Avísanos en tres toques.'),
+      h('button', { type: 'button', class: 'btn btn--dark', onclick: () => suggest.startFix(r.id) }, icon('edit', { size: 18 }), 'Reportar un error')));
   ui.routeDetail.replaceChildren(card);
   ui.routeDetail.hidden = false;
   $('routesIndex').hidden = true;

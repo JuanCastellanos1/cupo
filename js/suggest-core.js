@@ -356,3 +356,38 @@ export function applyAccepted(routes, rows) {
   }
   return { routes: out, applied };
 }
+
+// ---------------------------------------------------------------- simple editor: merge a drawn stretch into a route
+/**
+ * The user draws only the stretch that changed, in the direction the bus runs. Both ends on the
+ * route (within tolM): the stretch replaces what lies between them. Only one end on the route:
+ * the bus goes further, so the stretch is added there as an out-and-back. Returns
+ * { mode: 'replace' | 'extend', coords } or null when neither end touches the route.
+ */
+export function spliceRoute(base, seg, loop = false, tolM = 200) {
+  if (!base || base.length < 2 || !seg || seg.length < 2) return null;
+  const cp = (a) => a.map((p) => [p[0], p[1]]);
+  const near = (p) => {
+    let bi = -1, bd = Infinity;
+    base.forEach((q, k) => { const d = hav(p, q); if (d < bd) { bd = d; bi = k; } });
+    return [bi, bd];
+  };
+  const [i, di] = near(seg[0]);
+  const [j, dj] = near(seg[seg.length - 1]);
+  if (di <= tolM && dj <= tolM) {
+    if (i <= j) return { mode: 'replace', coords: [...cp(base.slice(0, i)), ...cp(seg), ...cp(base.slice(j + 1))] };
+    if (loop) {
+      // drawn across the start of a circular route: replace the end of the loop and its start
+      const wrap = lengthM(base.slice(i)) + lengthM(base.slice(0, j + 1));
+      if (wrap < lengthM(base.slice(j, i + 1))) return { mode: 'replace', coords: [...cp(base.slice(j + 1, i)), ...cp(seg)] };
+    }
+    const rev = cp(seg).reverse();
+    return { mode: 'replace', coords: [...cp(base.slice(0, j)), ...rev, ...cp(base.slice(i + 1))] };
+  }
+  if (di <= tolM || dj <= tolM) {
+    const s = di <= tolM ? cp(seg) : cp(seg).reverse();
+    const k = di <= tolM ? i : j;
+    return { mode: 'extend', coords: [...cp(base.slice(0, k + 1)), ...s, ...s.slice(0, -1).reverse(), ...cp(base.slice(k + 1))] };
+  }
+  return null;
+}

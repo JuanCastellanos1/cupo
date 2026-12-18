@@ -165,7 +165,7 @@ def splice_extension(pts, ext):
 def extra_routes(first_color_index):
     spec, traces = load_extra()
     out = []
-    for i, r in enumerate(spec["routes"]):
+    for i, r in enumerate(x for x in spec["routes"] if not x.get("replaces")):
         pts = traces["routes"][r["id"]]
         simp = simplify(pts, TOL_M)
         length = sum(hav(pts[k], pts[k + 1]) for k in range(len(pts) - 1)) / 1000
@@ -282,6 +282,18 @@ def main():
                 "extNote": ext["note"], "sourceDate": mspec["sourceDate"],
             })
     assert len(routes) == 45
+    for r in mspec["routes"]:  # whole AMB routes redrawn from their stops
+        if not r.get("replaces"):
+            continue
+        amb = next(x for x in routes if x["id"] == r["id"])
+        pts = mtraces["routes"][r["id"]]
+        simp = simplify(pts, TOL_M)
+        amb.update({
+            "name": r["name"], "itinerary": r["itinerary"],
+            "lengthKm": round(sum(hav(pts[k], pts[k + 1]) for k in range(len(pts) - 1)) / 1000),
+            "loop": hav(pts[0], pts[-1]) < 150, "approx": True, "sourceName": "Paradas", "sourceDate": mspec["sourceDate"],
+            "coords": [[round(a, 5), round(b, 5)] for a, b in simp],
+        })
     routes += sitme_routes()
     routes += extra_routes(len(routes))
     cf, cn, cg = community_apply(routes)

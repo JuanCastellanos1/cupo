@@ -1,5 +1,7 @@
 # Plan: sugerencias de ruta de la comunidad
 
+> **2026-12-18: el editor se simplificó.** Ya no hay borradores, selección de puntos, «Rehacer tramo», plantillas ni archivos. El flujo es: «Reportar un error» → «El recorrido está mal» o «Ya no pasa» → tocar el mapa (solo el tramo que cambió, empezando y terminando sobre la ruta gris; `spliceRoute` en `js/suggest-core.js` lo une) → una frase → Enviar. «Falta una ruta» dibuja una ruta nueva completa. Lo que sigue describe el diseño anterior.
+
 Fecha: 2026-12-17. Estado: implementado (v1, sin servidor).
 
 > **Actualización 2026-12-17:** se añadió Supabase como base de datos y un panel de admin (`admin.html`).

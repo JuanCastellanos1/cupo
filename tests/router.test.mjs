@@ -37,7 +37,7 @@ function checkOption(o, origin, dest) {
 }
 
 test("network has 45 AMB routes plus SITME routes, stops and transfers", () => {
-  assert.equal(net.routes.filter((r) => !r.data.system && !(r.data.approx && r.data.sourceName)).length, 45);
+  assert.equal(net.routes.filter((r) => !r.data.system && !(r.data.approx && r.data.sourceName && !r.data.signIda)).length, 45);
   const sitme = net.routes.filter((r) => r.data.system === "SITME");
   assert.ok(sitme.length >= 2);
   assert.ok(!sitme.some((r) => r.id === "PTB"), "PTB was retired on 2026-05-31");
@@ -240,7 +240,8 @@ test("extra routes traced from stops: new lines exist, are marked approximate an
   const closeTo = (r, lat, lng, m) => r.coords.some(([a, b]) => haversine({ lat: a, lng: b }, { lat, lng }) <= m);
   assert.ok(closeTo(byId.get("17"), 7.08089, -73.13477, 60), "17 reaches El Porvenir (Cl 104H x Kr 5)");
   assert.ok(byId.get("17").extNote && !byId.get("17").source);
-  assert.ok(closeTo(byId.get("36"), 7.06136, -73.10562, 60), "36 runs along Cl 200 to Kr 13 (Montesol)");
+  assert.ok(closeTo(byId.get("36"), 7.05945, -73.1043, 80) && closeTo(byId.get("36"), 7.0938, -73.10685, 120), "36 reaches Terrarium (Kr 14) and passes Diamante (Kr 32 - Cl 102)");
+  assert.ok(byId.get("36").approx && byId.get("36").sourceName === "Paradas", "36 is redrawn from its stops");
   // F1 links Floridablanca and Girón in one bus
   const res = planTrips(net, { lat: 7.0655, lng: -73.0778 }, { lat: 7.0636, lng: -73.1677 }, ALL);
   assert.ok(res.options.some((x) => x.buses === 1 && x.legs.some((l) => l.routeId === "F1" || l.routeId === "F2")), "Floridablanca -> Metro Girón in 1 bus on Flotax");

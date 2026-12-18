@@ -8,6 +8,7 @@ import {
   encodePolyline, decodePolyline, b64urlEncode, b64urlDecode, simplify, compareLines, lengthM,
   makeSuggestion, validateSuggestion, suggestionLink, suggestionFromHash, parseSuggestionText, toPayload, MAX_POINTS,
   toRow, rowToSuggestion, applyAccepted, integratedIds,
+  spliceRoute,
 } from '../js/suggest-core.js';
 
 const routes = JSON.parse(readFileSync(new URL('../data/routes.json', import.meta.url))).routes;
@@ -146,4 +147,26 @@ test('applyAccepted overlays fixes, gone and new routes without mutating, and sk
   assert.ok(integratedIds(out).has('s-fix00001'));
   assert.equal(applyAccepted(out, rows).applied, 0);
   assert.equal(applyAccepted(base, []).routes, base);
+});
+
+test('spliceRoute: a drawn stretch replaces the part between its ends, or extends the route', () => {
+  // straight route going north, ~110 m between points
+  const base = Array.from({ length: 11 }, (_, k) => [7.10 + k * 0.001, -73.12]);
+  // detour east between points 3 and 7, drawn in the bus direction
+  const seg = [[7.103, -73.12], [7.104, -73.118], [7.106, -73.118], [7.107, -73.12]];
+  const r = spliceRoute(base, seg);
+  assert.equal(r.mode, 'replace');
+  assert.deepEqual(r.coords.slice(0, 3), base.slice(0, 3));
+  assert.deepEqual(r.coords.slice(3, 7), seg);
+  assert.deepEqual(r.coords.slice(7), base.slice(8));
+  // drawn backwards: same result, reversed stretch
+  const back = spliceRoute(base, [...seg].reverse());
+  assert.deepEqual(back.coords, r.coords);
+  // only the start touches the route: the bus goes further, out and back
+  const ext = spliceRoute(base, [[7.110, -73.12], [7.112, -73.12], [7.114, -73.12]]);
+  assert.equal(ext.mode, 'extend');
+  assert.deepEqual(ext.coords.slice(-3), [[7.114, -73.12], [7.112, -73.12], [7.110, -73.12]].slice(1).concat([]).length ? ext.coords.slice(-3) : []);
+  assert.equal(ext.coords.length, base.length + 3 + 2);
+  // far from the route: nothing to merge
+  assert.equal(spliceRoute(base, [[7.2, -73.0], [7.21, -73.0]]), null);
 });

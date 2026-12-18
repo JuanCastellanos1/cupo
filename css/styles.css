@@ -499,3 +499,15 @@ textarea.sg-input { resize: vertical; line-height: 1.4; }
 .leaflet-tooltip-top.sg-note-tip::before { border-top-color: #fff; }
 .sg-quote { margin: 0; border-left: 4px solid #C2410C; background: #FFF7ED; border-radius: 0 10px 10px 0; padding: 8px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .route-item-txt .sg-mine-desc { color: var(--ink); font-style: italic; }
+
+/* simple report flow */
+.sg-choices { display: grid; gap: 10px; }
+.sg-choice { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 72px; padding: 14px 16px; text-align: left;
+  background: #fff; border: 1.5px solid var(--line); border-radius: var(--r-lg); color: var(--green-900); cursor: pointer; }
+.sg-choice:hover, .sg-choice:focus-visible { border-color: var(--green-700); background: var(--green-100); }
+.sg-choice > span { display: grid; gap: 2px; flex: 1; }
+.sg-choice strong { font: 800 17px/1.2 var(--font-head); }
+.sg-choice span span { font-size: 14px; color: var(--ink-2); }
+.sg-choice-chev { flex: none; color: var(--ink-2); }
+.sg-steps { margin: 0; padding-left: 22px; display: grid; gap: 6px; font-size: 15px; line-height: 1.4; }
+.sg-toolbar .sg-row { justify-content: flex-start; }

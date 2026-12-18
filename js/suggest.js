@@ -1,93 +1,79 @@
-// Community route suggestions: map editor, form, local drafts, sharing and review of a received suggestion.
+// Community route reports, kept deliberately simple: say what is wrong, tap the map, write one line, send.
 // Pure helpers live in suggest-core.js. The app (app.js) owns tabs and the sheet; this module takes over
 // the map and the sheet body while it is open (onEnter / onExit).
-import { h, icon, safeColor, textOn, plural } from './dom.js';
+//
+// Steps: 'pick' (what is wrong with this route) -> 'draw' (tap the map; segments follow the streets)
+//        -> 'describe' (one sentence, plus a name for a new route) -> 'done'.
+// A received link (#sug=...) opens a read-only 'review' view.
+import { h, icon, safeColor, textOn } from './dom.js';
 import { snap as walkSnap, route as walkRoute } from './walk.js';
 import {
-  makeSuggestion, validateSuggestion, suggestionLink, suggestionFromHash, parseSuggestionText,
-  compareLines, lengthM, simplify, LIMITS, MAX_POINTS, newId, cleanText,
+  makeSuggestion, validateSuggestion, suggestionLink, suggestionFromHash,
+  lengthM, simplify, spliceRoute, LIMITS, MAX_POINTS, cleanText, hav,
 } from './suggest-core.js';
 import { remoteEnabled, sendSuggestion } from './remote.js';
 
 const STORE = 'cupo.suggestions.v1';
-const EDIT_COLOR = '#C2410C';
-const TEMPLATE_COLOR = '#6B7280';
-const MAX_VERTEX_MARKERS = 300;
-const VERTEX_ZOOM = 15;
-const GHOST_ZOOM = 16;
+const DRAW_COLOR = '#C2410C';
+const BASE_COLOR = '#4B5563';
 const SNAP_M = 120;
-const HISTORY = 80;
-const MIN_DESC = 8; // characters in the description
-const NOTE_MAX = 90; // characters shown in the map label
+const MIN_DESC = 8;
+const LOOP_M = 150;
 
-const KIND_LABEL = { fix: 'Corrección de recorrido', new: 'Ruta nueva', gone: 'Ya no opera' };
+const KIND_LABEL = { fix: 'Recorrido corregido', new: 'Ruta nueva', gone: 'Ya no pasa' };
 const fmtKm = (m) => `${(m / 1000).toFixed(1).replace('.', ',')} km`;
-const pct = (x) => `${Math.round(x * 100)} %`;
 
-// ---------------------------------------------------------------- local storage
-function loadStore() {
+// ---------------------------------------------------------------- what this phone already sent
+function loadSent() {
   try {
     const v = JSON.parse(localStorage.getItem(STORE) || '[]');
-    return Array.isArray(v) ? v.filter((x) => x && x.s && x.s.id) : [];
+    return Array.isArray(v) ? v.filter((x) => x && x.s && x.s.id && x.status === 'sent') : [];
   } catch { return []; }
 }
-function saveStore(list) {
-  try { localStorage.setItem(STORE, JSON.stringify(list.slice(0, 50))); return true; } catch { return false; }
+function rememberSent(s) {
+  try {
+    const list = loadSent().filter((x) => x.s.id !== s.id);
+    list.unshift({ s: { ...s, coords: [] }, status: 'sent', updated: new Date().toISOString() });
+    localStorage.setItem(STORE, JSON.stringify(list.slice(0, 20)));
+  } catch { /* private mode: nothing to remember */ }
 }
-function upsertStored(s, status) {
-  const list = loadStore().filter((x) => x.s.id !== s.id);
-  list.unshift({ s, status, updated: new Date().toISOString() });
-  return saveStore(list);
+function forgetSent(id) {
+  try { localStorage.setItem(STORE, JSON.stringify(loadSent().filter((x) => x.s.id !== id))); } catch { /* ignore */ }
 }
-function removeStored(id) { saveStore(loadStore().filter((x) => x.s.id !== id)); }
 
 export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, getWalk, getDataVersion, insets, desktopMq, panel, mapHost, onEnter, onExit }) {
   const map = mapView.map;
   const layer = L.layerGroup();
-  const tplLayer = L.layerGroup().addTo(layer);
-  const lineLayer = L.layerGroup().addTo(layer);
+  const baseLayer = L.layerGroup().addTo(layer);
+  const drawLayer = L.layerGroup().addTo(layer);
   const arrowLayer = L.layerGroup().addTo(layer);
-  const vtxLayer = L.layerGroup().addTo(layer);
-  let lineCase = null, lineMain = null, closing = null, noteTip = null;
-  let ed = null;           // open editor / review state
+  let ed = null;       // { step, kind, route, taps: [[lat,lng]], segs: [[pts]], comment, name, result, error, sending, sent }
   let toolbar = null;
-  let saveTimer = null;
 
   const active = () => !!ed;
   const routeIds = () => new Set(getRoutes().map((r) => String(r.id)));
 
-  // ================================================================ enter / exit
-  function enter(mode) {
-    if (!ed) return;
-    ed.mode = mode;
+  // ================================================================ open / close
+  function open(state) {
+    if (ed) close();
+    ed = { taps: [], segs: [], comment: '', name: '', result: null, error: '', sending: false, sent: false, ...state };
     onEnter();
     layer.addTo(map);
     mapView.clearOverlay();
+    mapView.setIntercept(onMapTap);
     map.on('zoomend', drawArrows);
-    if (mode === 'edit') {
-      mapView.setIntercept(onMapTap);
-      map.on('zoomend moveend', drawVertices);
-      document.addEventListener('keydown', onKey);
-      buildToolbar();
-    }
-    drawAll();
-    fitAll();
-    renderPanel();
-    if (!desktopMq.matches) sheet.setSnap(mode === 'edit' ? 'peek' : 'half', { silent: true });
+    go(ed.step);
+    fit();
   }
 
-  function exit() {
+  function close() {
     if (!ed) return;
-    clearTimeout(saveTimer);
     mapView.setIntercept(null);
-    map.off('zoomend moveend', drawVertices);
     map.off('zoomend', drawArrows);
-    document.removeEventListener('keydown', onKey);
     layer.remove();
-    [tplLayer, lineLayer, arrowLayer, vtxLayer].forEach((l) => l.clearLayers());
-    lineCase = lineMain = closing = null;
+    [baseLayer, drawLayer, arrowLayer].forEach((l) => l.clearLayers());
     if (toolbar) { toolbar.remove(); toolbar = null; }
-    const wasReview = ed.mode === 'review';
+    const wasReview = ed.step === 'review';
     ed = null;
     panel.replaceChildren();
     panel.hidden = true;
@@ -96,701 +82,343 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
   }
 
   function cancel() {
-    if (ed && ed.mode === 'edit' && ed.dirty && !window.confirm('¿Salir del editor? Tu borrador queda guardado en este teléfono, en "Mis sugerencias".')) return;
-    if (ed && ed.mode === 'edit' && ed.dirty) persistDraft();
-    exit();
+    if (ed && ed.step === 'draw' && ed.taps.length > 1 && !window.confirm('¿Salir? Se pierde lo que dibujaste.')) return;
+    close();
   }
 
-  // ================================================================ public: open editor
-  /** Correct an existing route (template = its current line). */
+  function go(step) {
+    ed.step = step;
+    ed.error = '';
+    if (step === 'describe') ed.result = buildResult();
+    drawAll();
+    renderToolbar();
+    renderPanel();
+    if (!desktopMq.matches) sheet.setSnap(step === 'draw' ? 'peek' : 'half', { silent: true });
+  }
+
+  // ================================================================ public entry points
+  /** "Reportar un error" on a route. */
   function startFix(routeId) {
     const r = routeOf(routeId);
-    if (!r) return;
-    openEditor(makeSuggestion({
-      kind: 'fix', routeId: r.id, code: r.code, name: r.name, company: r.company || '',
-      loop: !!r.loop, coords: r.coords, dataVersion: getDataVersion(),
-    }), r.coords);
+    if (r) open({ step: 'pick', kind: 'fix', route: r });
   }
 
-  /** New route from scratch (optionally copying another route as starting point). */
-  function startNew(templateId) {
-    const r = templateId ? routeOf(templateId) : null;
-    openEditor(makeSuggestion({ kind: 'new', routeId: null, coords: r ? r.coords : [], loop: r ? !!r.loop : false, dataVersion: getDataVersion() }), r ? r.coords : []);
+  /** "Falta una ruta". */
+  function startNew() {
+    open({ step: 'draw', kind: 'new', route: null });
+    announce('Toca el mapa donde empieza la ruta.');
   }
 
-  function resume(id) {
-    const item = loadStore().find((x) => x.s.id === id);
-    if (!item) return;
-    const s = item.s;
-    const base = s.routeId && routeOf(s.routeId) ? routeOf(s.routeId).coords : [];
-    openEditor({ ...s }, base, item.status);
-  }
-
-  function openEditor(s, template, status = 'draft') {
-    if (ed) exit();
-    ed = {
-      mode: 'edit',
-      s: { ...s, coords: undefined },
-      coords: (s.coords || []).map((p) => [p[0], p[1]]),
-      template: (template || []).map((p) => [p[0], p[1]]),
-      undo: [], redo: [],
-      sel: (s.coords || []).length - 1,
-      follow: true,
-      range: null,
-      dirty: false,
-      status,
-      wasSent: status === 'sent',
-      shared: null,
-      errors: [],
-    };
-    enter('edit');
-    announce(s.kind === 'fix'
-      ? `Editor abierto con el recorrido actual de la ruta ${s.code}. Toca el mapa para añadir tramos.`
-      : 'Editor abierto. Toca el mapa para dibujar el recorrido.');
-  }
-
-  // ================================================================ public: review a received suggestion
-  function openReview(s, source) {
+  function openReview(s) {
     const errs = validateSuggestion(s, routeIds());
-    if (ed) exit();
-    const base = s.routeId && routeOf(s.routeId) ? routeOf(s.routeId).coords : [];
-    ed = { mode: 'review', s: { ...s, coords: undefined }, coords: (s.coords || []).map((p) => [p[0], p[1]]), template: base.map((p) => [p[0], p[1]]), errors: errs, source };
-    enter('review');
-    announce(errs.length ? 'Esta sugerencia tiene problemas.' : 'Sugerencia abierta para revisar.');
+    const r = s.routeId ? routeOf(s.routeId) : null;
+    open({ step: 'review', kind: s.kind, route: r, review: s, error: errs[0] || '' });
   }
 
   function handleHash() {
     let s;
     try { s = suggestionFromHash(location.hash); } catch {
-      openReview({ kind: null }, 'link');
-      ed.errors = ['El enlace está dañado o incompleto. Pide que te lo envíen de nuevo.'];
-      renderPanel();
+      open({ step: 'review', kind: null, route: null, review: null, error: 'El enlace está dañado o incompleto.' });
       return true;
     }
     if (!s) return false;
-    openReview(s, 'link');
+    openReview(s);
     return true;
   }
 
-  // ================================================================ editing operations
-  const pt = (ll) => [Math.round(ll.lat * 1e6) / 1e6, Math.round(ll.lng * 1e6) / 1e6];
+  // ================================================================ drawing: every tap adds a stretch along the streets
+  const round6 = (v) => Math.round(v * 1e6) / 1e6;
 
-  function commit(mutate, { msg } = {}) {
-    ed.undo.push({ coords: ed.coords.map((p) => p.slice()), sel: ed.sel });
-    if (ed.undo.length > HISTORY) ed.undo.shift();
-    ed.redo = [];
-    mutate();
-    afterEdit(msg);
+  function snapPt(p) {
+    const g = getWalk();
+    const sp = g ? walkSnap(g, { lat: p[0], lng: p[1] }, 60) : null;
+    return sp ? [round6(sp.lat), round6(sp.lng)] : p;
   }
 
-  function afterEdit(msg) {
-    ed.dirty = true;
-    ed.shared = null;
-    if (ed.sel >= ed.coords.length) ed.sel = ed.coords.length - 1;
-    drawAll();
-    renderPanel();
-    updateToolbar();
-    scheduleSave();
-    if (msg) announce(msg);
-  }
-
-  function undo() {
-    if (!ed.undo.length) return;
-    ed.redo.push({ coords: ed.coords, sel: ed.sel });
-    const st = ed.undo.pop();
-    ed.coords = st.coords; ed.sel = st.sel; ed.range = null;
-    afterEdit('Deshecho.');
-  }
-  function redo() {
-    if (!ed.redo.length) return;
-    ed.undo.push({ coords: ed.coords, sel: ed.sel });
-    const st = ed.redo.pop();
-    ed.coords = st.coords; ed.sel = st.sel; ed.range = null;
-    afterEdit('Rehecho.');
-  }
-
-  /** Street path from a to b ([lat,lng]) on the OSM walk network; excludes a, ends at b (snapped). */
   function streetPath(a, b) {
     const g = getWalk();
-    if (!g) return { pts: [b], street: false };
-    const sa = walkSnap(g, { lat: a[0], lng: a[1] }, SNAP_M);
-    const sb = walkSnap(g, { lat: b[0], lng: b[1] }, SNAP_M);
-    if (!sa || !sb) return { pts: [b], street: false };
-    const r = walkRoute(g, sa, sb, 15000);
-    if (!r || r.path.length < 2) return { pts: [b], street: false };
-    const path = r.path.slice(0, -1); // last is the raw tap; end on the street instead
+    const sa = g && walkSnap(g, { lat: a[0], lng: a[1] }, SNAP_M);
+    const sb = g && walkSnap(g, { lat: b[0], lng: b[1] }, SNAP_M);
+    const r = sa && sb ? walkRoute(g, sa, sb, 15000) : null;
+    if (!r || r.path.length < 2) return [b];
+    const path = r.path.slice(0, -1);
     path.push([sb.lat, sb.lng]);
-    const simp = simplify(path, 2).slice(1).map(([la, lo]) => [Math.round(la * 1e6) / 1e6, Math.round(lo * 1e6) / 1e6]);
-    return { pts: simp.length ? simp : [b], street: true };
+    const simp = simplify(path, 2).slice(1).map(([la, lo]) => [round6(la), round6(lo)]);
+    return simp.length ? simp : [b];
   }
+
+  const drawn = () => (ed.taps.length ? [ed.taps[0], ...ed.segs.flat()] : []);
 
   function onMapTap(ll) {
-    if (!ed || ed.mode !== 'edit' || ed.s.kind === 'gone') return;
-    if (ed.range != null) {
-      const i = nearestVertex(ll, 44);
-      if (i == null) { announce('Toca un punto naranja del recorrido para marcar el otro extremo del tramo.'); return; }
-      finishRange(i);
-      return;
-    }
-    const p = pt(ll);
-    if (ed.coords.length >= MAX_POINTS) { announce(`Máximo ${MAX_POINTS} puntos.`); return; }
-    if (!ed.coords.length) {
-      let first = p;
-      const g = ed.follow ? getWalk() : null;
-      const sp = g ? walkSnap(g, { lat: p[0], lng: p[1] }, 60) : null;
-      if (sp) first = [Math.round(sp.lat * 1e6) / 1e6, Math.round(sp.lng * 1e6) / 1e6];
-      commit(() => { ed.coords = [first]; ed.sel = 0; }, { msg: 'Primer punto puesto. Sigue tocando el mapa para trazar el recorrido.' });
-      return;
-    }
-    const at = ed.sel >= 0 ? ed.sel : ed.coords.length - 1;
-    const seg = ed.follow ? streetPath(ed.coords[at], p) : { pts: [p], street: false };
-    commit(() => {
-      ed.coords.splice(at + 1, 0, ...seg.pts);
-      ed.sel = at + seg.pts.length;
-    }, { msg: seg.street ? `Tramo añadido por las calles (${fmtKm(lengthM([ed.coords[at], ...seg.pts]))}).` : 'Punto añadido.' });
-  }
-
-  function nearestVertex(ll, maxPx) {
-    const p = map.latLngToContainerPoint(ll);
-    let best = null, bd = Infinity;
-    ed.coords.forEach((c, i) => {
-      const q = map.latLngToContainerPoint(c);
-      const d = Math.hypot(p.x - q.x, p.y - q.y);
-      if (d < bd) { bd = d; best = i; }
-    });
-    return bd <= maxPx ? best : null;
-  }
-
-  function select(i) {
-    if (ed.range != null) { finishRange(i); return; }
-    ed.sel = i;
-    drawVertices();
-    updateToolbar();
-    announce(`Punto ${i + 1} de ${ed.coords.length} seleccionado. Los toques en el mapa seguirán desde aquí.`);
-  }
-
-  function deleteSel() {
-    if (ed.sel < 0) return;
-    const i = ed.sel;
-    commit(() => { ed.coords.splice(i, 1); ed.sel = ed.coords.length ? Math.max(0, i - 1) : -1; }, { msg: 'Punto borrado.' });
-  }
-
-  function cut(side) {
-    const i = ed.sel;
-    if (i < 0) return;
-    if (side === 'before' && i === 0) return;
-    if (side === 'after' && i === ed.coords.length - 1) return;
-    commit(() => {
-      if (side === 'before') { ed.coords = ed.coords.slice(i); ed.sel = 0; } else { ed.coords = ed.coords.slice(0, i + 1); ed.sel = i; }
-    }, { msg: side === 'before' ? 'Borrado todo lo anterior a ese punto: ahora es el inicio.' : 'Borrado todo lo posterior a ese punto: ahora es el final.' });
-  }
-
-  function startRange() {
-    if (ed.sel < 0) return;
-    ed.range = ed.sel;
-    drawVertices();
-    updateToolbar();
-    announce('Ahora toca el otro extremo del tramo que quieres rehacer.');
-  }
-
-  function finishRange(j) {
-    const i = ed.range;
-    ed.range = null;
-    const lo = Math.min(i, j), hi = Math.max(i, j);
-    if (hi - lo < 1) { drawVertices(); updateToolbar(); announce('Elige un punto distinto.'); return; }
-    const mid = ed.follow ? streetPath(ed.coords[lo], ed.coords[hi]) : { pts: [ed.coords[hi]], street: false };
-    const inner = mid.pts.slice(0, -1);
-    commit(() => {
-      ed.coords.splice(lo + 1, hi - lo - 1, ...inner);
-      ed.sel = lo;
-    }, { msg: mid.street ? 'Tramo rehecho por las calles. Arrastra los puntos si hace falta ajustarlo.' : 'Tramo reemplazado por una línea recta.' });
-  }
-
-  function reverse() { commit(() => { ed.coords.reverse(); ed.sel = ed.coords.length - 1 - ed.sel; }, { msg: 'Sentido invertido.' }); }
-  function clearAll() {
-    if (ed.coords.length && !window.confirm('¿Borrar todo el recorrido y empezar de cero?')) return;
-    commit(() => { ed.coords = []; ed.sel = -1; }, { msg: 'Recorrido borrado. Toca el mapa para empezar.' });
-  }
-  function restoreTemplate() {
-    if (!ed.template.length) return;
-    commit(() => { ed.coords = ed.template.map((p) => p.slice()); ed.sel = ed.coords.length - 1; }, { msg: 'Recorrido restaurado.' });
-  }
-  function useTemplate(id) {
-    const r = routeOf(id);
-    if (!r) return;
-    if (ed.coords.length && !window.confirm(`¿Reemplazar lo dibujado por el recorrido de la ruta ${r.code}?`)) return;
-    commit(() => { ed.coords = r.coords.map((p) => p.slice()); ed.sel = ed.coords.length - 1; }, { msg: `Copiado el recorrido de la ruta ${r.code}.` });
-    fitAll();
-  }
-
-  function onKey(e) {
-    if (!ed || ed.mode !== 'edit') return;
-    const t = e.target;
-    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
-    const mod = e.ctrlKey || e.metaKey;
-    if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) { e.preventDefault(); undo(); }
-    else if (mod && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) { e.preventDefault(); redo(); }
-    else if ((e.key === 'Delete' || e.key === 'Backspace') && ed.sel >= 0) { e.preventDefault(); deleteSel(); }
-    else if (e.key === 'Escape' && ed.range != null) { e.preventDefault(); ed.range = null; drawVertices(); updateToolbar(); announce('Cancelado.'); }
-  }
-
-  // ================================================================ drawing
-  function drawAll() {
-    tplLayer.clearLayers();
-    lineLayer.clearLayers();
-    if (ed.template.length > 1) {
-      L.polyline(ed.template, { color: TEMPLATE_COLOR, weight: 4, opacity: 0.75, dashArray: '2 9', lineCap: 'round', interactive: false }).addTo(tplLayer);
-    }
-    const color = ed.mode === 'review' ? EDIT_COLOR : EDIT_COLOR;
-    lineCase = L.polyline(ed.coords, { color: '#fff', weight: 9, opacity: 0.95, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(lineLayer);
-    lineMain = L.polyline(ed.coords, { color, weight: 5, opacity: 0.95, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(lineLayer);
-    closing = null;
-    if (ed.s.loop && ed.coords.length > 2) {
-      closing = L.polyline([ed.coords[ed.coords.length - 1], ed.coords[0]], { color, weight: 3, opacity: 0.8, dashArray: '4 8', interactive: false }).addTo(lineLayer);
-    }
-    drawArrows();
-    drawVertices();
-    noteTip = null;
-    updateNote();
-  }
-
-  // The user's description, shown as a label next to the middle of the route.
-  function updateNote() {
-    const text = cleanText(ed && ed.s.comment);
-    const pts = ed ? ed.coords : [];
-    if (!text || (pts.length < 2 && !(ed.s.kind === 'gone' && ed.template.length > 1))) {
-      if (noteTip) { lineLayer.removeLayer(noteTip); noteTip = null; }
-      return;
-    }
-    const line = pts.length > 1 ? pts : ed.template;
-    const at = line[Math.floor(line.length / 2)];
-    const shown = text.length > NOTE_MAX ? `${text.slice(0, NOTE_MAX - 1)}…` : text;
-    if (!noteTip) {
-      noteTip = L.tooltip({ permanent: true, direction: 'top', offset: [0, -10], className: 'sg-note-tip', interactive: false })
-        .setLatLng(at).setContent(h('span', null, shown));
-      lineLayer.addLayer(noteTip);
+    if (!ed || ed.step !== 'draw') return;
+    const p = [round6(ll.lat), round6(ll.lng)];
+    if (!ed.taps.length) {
+      ed.taps.push(snapPt(p));
     } else {
-      noteTip.setLatLng(at).setContent(h('span', null, shown));
+      if (drawn().length >= MAX_POINTS) { announce('El recorrido ya es muy largo.'); return; }
+      const seg = streetPath(ed.taps[ed.taps.length - 1], p);
+      ed.taps.push(seg[seg.length - 1]);
+      ed.segs.push(seg);
     }
+    drawAll();
+    renderToolbar();
+    renderPanel();
+    announce(ed.taps.length === 1 ? 'Inicio marcado. Sigue tocando por donde pasa el bus.' : `Tramo añadido. Llevas ${fmtKm(lengthM(drawn()))}.`);
   }
 
-  function drawArrows() {
+  function undoTap() {
+    if (!ed.taps.length) return;
+    ed.taps.pop();
+    if (ed.segs.length) ed.segs.pop();
+    drawAll(); renderToolbar(); renderPanel();
+    announce('Último toque deshecho.');
+  }
+
+  function clearDrawing() {
+    ed.taps = []; ed.segs = [];
+    drawAll(); renderToolbar(); renderPanel();
+    announce('Dibujo borrado.');
+  }
+
+  /** What would be sent: the full new line (fix: drawn stretch merged into the route). */
+  function buildResult() {
+    if (ed.kind === 'gone') return { coords: [], mode: 'gone' };
+    const line = drawn();
+    if (ed.kind === 'new') return { coords: line, mode: 'new', loop: line.length > 2 && hav(line[0], line[line.length - 1]) < LOOP_M };
+    const sp = spliceRoute(ed.route.coords, line, !!ed.route.loop);
+    return sp ? { ...sp, loop: !!ed.route.loop } : null;
+  }
+
+  function doneDrawing() {
+    if (drawn().length < 2) { announce('Toca al menos dos puntos en el mapa.'); return; }
+    if (ed.kind === 'fix' && !buildResult()) {
+      ed.error = 'Empieza o termina tu dibujo sobre la línea gris de la ruta, para saber dónde cambia.';
+      renderPanel();
+      announce(ed.error);
+      return;
+    }
+    go('describe');
+  }
+
+  // ================================================================ map layers
+  function drawAll() {
+    baseLayer.clearLayers();
+    drawLayer.clearLayers();
+    const base = ed.route ? ed.route.coords : (ed.review && ed.review.routeId && routeOf(ed.review.routeId) ? routeOf(ed.review.routeId).coords : []);
+    if (base.length > 1) {
+      L.polyline(base, { color: '#fff', weight: 11, opacity: 0.85, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(baseLayer);
+      L.polyline(base, { color: BASE_COLOR, weight: 7, opacity: 0.75, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(baseLayer);
+    }
+    let line = [];
+    if (ed.step === 'draw') line = drawn();
+    else if (ed.step === 'describe' || ed.step === 'done') line = ed.result ? ed.result.coords : [];
+    else if (ed.step === 'review' && ed.review) line = ed.review.coords || [];
+    if (line.length > 1) {
+      L.polyline(line, { color: '#fff', weight: 9, opacity: 0.95, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(drawLayer);
+      L.polyline(line, { color: DRAW_COLOR, weight: 5, opacity: 0.95, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(drawLayer);
+    }
+    if (ed.step === 'draw' && ed.taps.length) {
+      const dot = (p, cls, label) => L.marker(p, { interactive: false, keyboard: false, icon: L.divIcon({ className: 'mk-wrap', html: `<span class="sg-v ${cls}">${label}</span>`, iconSize: [26, 26], iconAnchor: [13, 13] }) }).addTo(drawLayer);
+      dot(ed.taps[0], 'sg-v--start', 'A');
+      if (ed.taps.length > 1) dot(ed.taps[ed.taps.length - 1], 'sg-v--end', 'B');
+    }
+    drawArrows(line);
+  }
+
+  function drawArrows(line) {
     arrowLayer.clearLayers();
-    if (ed && ed.coords.length > 1) mapView.addArrows(ed.coords, EDIT_COLOR, arrowLayer, 150);
+    const pts = Array.isArray(line) ? line : (ed && ed.step === 'draw' ? drawn() : ed && ed.result ? ed.result.coords : []);
+    if (pts && pts.length > 1) mapView.addArrows(pts, DRAW_COLOR, arrowLayer, 150);
   }
 
-  function updateLiveLine() {
-    if (lineCase) lineCase.setLatLngs(ed.coords);
-    if (lineMain) lineMain.setLatLngs(ed.coords);
-    if (closing && ed.coords.length > 2) closing.setLatLngs([ed.coords[ed.coords.length - 1], ed.coords[0]]);
+  function fit() {
+    const pts = [...(ed.route ? ed.route.coords : []), ...(ed.review ? ed.review.coords || [] : [])];
+    if (pts.length) mapView.fit(pts, insets());
   }
 
-  function vIcon(cls, label) {
-    return L.divIcon({ className: 'mk-wrap', html: `<span class="sg-v ${cls}">${label || ''}</span>`, iconSize: [26, 26], iconAnchor: [13, 13] });
-  }
-
-  function drawVertices() {
-    vtxLayer.clearLayers();
-    if (!ed || ed.mode !== 'edit' || !ed.coords.length || ed.s.kind === 'gone') return;
-    const z = map.getZoom();
-    const bounds = map.getBounds().pad(0.15);
-    const n = ed.coords.length;
-    let idx = [];
-    let crowded = false;
-    if (z >= VERTEX_ZOOM) {
-      // thin out points that would overlap on screen (street traces are dense)
-      let last = null;
-      for (let i = 0; i < n; i++) {
-        if (!bounds.contains(ed.coords[i])) { last = null; continue; }
-        const q = map.latLngToContainerPoint(ed.coords[i]);
-        if (last && Math.hypot(q.x - last.x, q.y - last.y) < 26) { crowded = true; continue; }
-        idx.push(i);
-        last = q;
-      }
-      if (idx.length > MAX_VERTEX_MARKERS) { crowded = true; idx = []; }
-    } else crowded = n > 2;
-    const must = new Set([0, n - 1]);
-    if (ed.sel >= 0) must.add(ed.sel);
-    if (ed.range != null) must.add(ed.range);
-    for (const i of must) if (!idx.includes(i)) idx.push(i);
-    if (toolbar) toolbar.querySelector('.sg-zoomhint').hidden = !crowded;
-
-    // ghost handles between visible consecutive points, to insert a point by dragging
-    if (z >= GHOST_ZOOM && !crowded) {
-      const vis = new Set(idx);
-      let ghosts = 0;
-      for (let i = 0; i < n - 1 && ghosts < MAX_VERTEX_MARKERS; i++) {
-        if (!vis.has(i) && !vis.has(i + 1)) continue;
-        const a = map.latLngToContainerPoint(ed.coords[i]), b = map.latLngToContainerPoint(ed.coords[i + 1]);
-        if (Math.hypot(a.x - b.x, a.y - b.y) < 36) continue;
-        ghosts++;
-        const mid = [(ed.coords[i][0] + ed.coords[i + 1][0]) / 2, (ed.coords[i][1] + ed.coords[i + 1][1]) / 2];
-        const g = L.marker(mid, { icon: L.divIcon({ className: 'mk-wrap', html: '<span class="sg-ghost"></span>', iconSize: [22, 22], iconAnchor: [11, 11] }), draggable: true, keyboard: false, title: 'Arrastra para añadir un punto aquí', zIndexOffset: 200 });
-        let snapShot = null;
-        g.on('dragstart', () => {
-          snapShot = { coords: ed.coords.map((p) => p.slice()), sel: ed.sel };
-          ed.coords.splice(i + 1, 0, pt(g.getLatLng()));
-        });
-        g.on('drag', () => { ed.coords[i + 1] = pt(g.getLatLng()); updateLiveLine(); });
-        g.on('dragend', () => {
-          ed.undo.push(snapShot); ed.redo = [];
-          ed.coords[i + 1] = pt(g.getLatLng());
-          ed.sel = i + 1;
-          afterEdit('Punto añadido.');
-        });
-        g.on('click', () => commit(() => { ed.coords.splice(i + 1, 0, mid); ed.sel = i + 1; }, { msg: 'Punto añadido en la mitad del tramo.' }));
-        g.addTo(vtxLayer);
-      }
-    }
-
-    for (const i of idx) {
-      const cls = [
-        i === 0 ? 'sg-v--start' : '', i === n - 1 && n > 1 ? 'sg-v--end' : '',
-        i === ed.sel ? 'is-sel' : '', i === ed.range ? 'is-range' : '',
-      ].join(' ');
-      const label = i === 0 ? 'A' : i === n - 1 && n > 1 ? 'B' : '';
-      const m = L.marker(ed.coords[i], {
-        icon: vIcon(cls, label), draggable: true, keyboard: false, zIndexOffset: i === ed.sel ? 900 : 400,
-        title: `Punto ${i + 1}. Tócalo para seleccionarlo, arrástralo para moverlo.`,
-      });
-      let snapShot = null;
-      m.on('click', () => select(i));
-      m.on('dragstart', () => { snapShot = { coords: ed.coords.map((p) => p.slice()), sel: ed.sel }; });
-      m.on('drag', () => { ed.coords[i] = pt(m.getLatLng()); updateLiveLine(); });
-      m.on('dragend', () => {
-        ed.undo.push(snapShot); ed.redo = [];
-        ed.coords[i] = pt(m.getLatLng());
-        ed.sel = i;
-        afterEdit('Punto movido.');
-      });
-      m.addTo(vtxLayer);
-    }
-  }
-
-  function fitAll() {
-    const all = [...ed.coords, ...ed.template];
-    if (all.length) mapView.fit(all, insets());
-  }
-
-  // ================================================================ toolbar over the map
-  function tbtn(id, ic, label, onclick, extra = {}) {
-    return h('button', { type: 'button', class: 'sg-tbtn', 'data-act': id, onclick, title: label, ...extra }, icon(ic, { size: 18 }), h('span', null, label));
-  }
-
-  function buildToolbar() {
-    toolbar = h('div', { class: 'sg-toolbar', role: 'toolbar', 'aria-label': 'Herramientas de dibujo' },
-      h('p', { class: 'sg-hint', id: 'sgHint' }),
+  // ================================================================ toolbar over the map (draw step only)
+  function renderToolbar() {
+    if (!ed || ed.step !== 'draw') { if (toolbar) { toolbar.remove(); toolbar = null; } return; }
+    const n = ed.taps.length;
+    const hint = n === 0
+      ? (ed.kind === 'fix' ? 'Toca la línea gris donde el bus empieza a ir por otro lado.' : 'Toca el mapa donde empieza la ruta.')
+      : ed.kind === 'fix' ? 'Toca por donde pasa de verdad, en el sentido del bus, hasta volver a la línea gris.'
+        : 'Sigue tocando por donde pasa el bus, hasta donde termina.';
+    const btn = (label, ic, onclick, extra = {}) => h('button', { type: 'button', class: 'sg-tbtn', onclick, ...extra }, icon(ic, { size: 18 }), h('span', null, label));
+    const el = h('div', { class: 'sg-toolbar', role: 'toolbar', 'aria-label': 'Dibujar en el mapa' },
+      h('p', { class: 'sg-hint' }, hint),
       h('div', { class: 'sg-row' },
-        tbtn('undo', 'undo', 'Deshacer', undo),
-        tbtn('redo', 'redo', 'Rehacer', redo),
-        tbtn('follow', 'street', 'Seguir calles', () => { ed.follow = !ed.follow; updateToolbar(); announce(ed.follow ? 'Los tramos nuevos siguen las calles.' : 'Los tramos nuevos van en línea recta.'); }, { 'aria-pressed': 'true' }),
-        tbtn('fit', 'expand', 'Ver todo', fitAll),
-        tbtn('done', 'check', 'Listo', () => { if (!desktopMq.matches) sheet.setSnap('full'); const f = panel.querySelector('#sgName, #sgComment'); if (f) f.focus({ preventScroll: false }); }, { class: 'sg-tbtn sg-tbtn--primary' })),
-      h('div', { class: 'sg-row sg-row--sel', hidden: true },
-        tbtn('del', 'trash', 'Borrar punto', deleteSel),
-        tbtn('range', 'reroute', 'Rehacer tramo', startRange),
-        tbtn('cutBefore', 'cutl', 'Borrar antes', () => cut('before')),
-        tbtn('cutAfter', 'cutr', 'Borrar después', () => cut('after'))),
-      h('p', { class: 'sg-zoomhint', hidden: true }, 'Acerca el mapa para ver y mover los puntos.'));
-    mapHost.appendChild(toolbar);
-    updateToolbar();
+        btn('Deshacer', 'undo', undoTap, { disabled: !n }),
+        btn('Borrar', 'trash', clearDrawing, { disabled: !n }),
+        btn('Listo', 'check', doneDrawing, { class: 'sg-tbtn sg-tbtn--primary', disabled: n < 2 })));
+    if (toolbar) toolbar.replaceWith(el); else mapHost.appendChild(el);
+    toolbar = el;
   }
 
-  function updateToolbar() {
-    if (!toolbar || !ed) return;
-    const q = (a) => toolbar.querySelector(`[data-act="${a}"]`);
-    q('undo').disabled = !ed.undo.length;
-    q('redo').disabled = !ed.redo.length;
-    q('follow').setAttribute('aria-pressed', String(ed.follow));
-    const hasSel = ed.sel >= 0 && ed.coords.length > 0;
-    toolbar.querySelector('.sg-row--sel').hidden = !hasSel;
-    q('cutBefore').disabled = ed.sel <= 0;
-    q('cutAfter').disabled = ed.sel >= ed.coords.length - 1;
-    q('range').disabled = ed.coords.length < 2;
-    q('range').setAttribute('aria-pressed', String(ed.range != null));
-    toolbar.hidden = ed.s.kind === 'gone';
-    let hint;
-    if (ed.range != null) hint = 'Toca el otro extremo del tramo (otro punto naranja). Se trazará de nuevo entre los dos.';
-    else if (!ed.coords.length) hint = 'Toca el mapa donde empieza la ruta.';
-    else hint = `Toca el mapa para seguir el recorrido desde el punto ${ed.sel === ed.coords.length - 1 ? 'B (final)' : ed.sel + 1}.`;
-    toolbar.querySelector('#sgHint').textContent = hint;
-  }
-
-  // ================================================================ panel (sheet body)
+  // ================================================================ panel
   function summaryText() {
     if (!ed) return '';
-    if (ed.mode === 'review') return 'Sugerencia recibida';
-    if (ed.s.kind === 'gone') return `Avisar: ruta ${ed.s.code} ya no opera`;
-    return `${ed.coords.length ? fmtKm(lengthM(ed.coords)) : 'Sin dibujar'} · ${ed.coords.length} ${plural(ed.coords.length, 'punto', 'puntos')}`;
+    if (ed.step === 'review') return 'Sugerencia recibida';
+    if (ed.step === 'done') return '¡Gracias!';
+    if (ed.step === 'draw') return ed.taps.length > 1 ? `Dibujando · ${fmtKm(lengthM(drawn()))}` : 'Toca el mapa';
+    return ed.route ? `Ruta ${ed.route.code}` : 'Ruta nueva';
   }
 
-  function field(id, label, input, hint) {
-    return h('div', { class: 'sg-field' }, h('label', { for: id }, label), input, hint ? h('p', { class: 'sg-help', id: `${id}Help` }, hint) : null);
+  function header(title) {
+    const r = ed.route;
+    const color = safeColor(r && r.color);
+    return h('header', { class: 'sg-head' },
+      h('button', { type: 'button', class: 'back-btn', onclick: cancel }, icon('back', { size: 18 }), ed.step === 'done' ? 'Cerrar' : 'Cancelar'),
+      h('div', { class: 'sg-title-row' },
+        r ? h('span', { class: 'chip chip--xl', style: { '--c': color, '--on': textOn(color) } }, r.code) : h('span', { class: 'sg-newbadge' }, icon('pin', { size: 26 })),
+        h('div', null, h('h2', { class: 'rdetail-name' }, title), r ? h('p', { class: 'muted small' }, r.name) : null)));
   }
 
-  function textInput(id, key, max, attrs = {}) {
-    return h('input', {
-      id, type: 'text', class: 'sg-input', value: ed.s[key] || '', maxlength: String(max), autocomplete: 'off', ...attrs,
-      oninput: (e) => { ed.s[key] = e.target.value; ed.dirty = true; ed.shared = null; scheduleSave(); },
-    });
-  }
-
-  function statsEl() {
-    if (ed.s.kind === 'gone' || ed.coords.length < 2) return null;
-    const items = [h('li', null, h('strong', null, fmtKm(lengthM(ed.coords))), ' de recorrido')];
-    if (ed.template.length > 1) {
-      const c = compareLines(ed.template, ed.coords);
-      items.push(h('li', null, h('strong', null, pct(c.kept)), ' del trazado actual se mantiene'));
-      items.push(h('li', null, h('strong', null, fmtKm(Math.max(0, (1 - c.shared) * c.newKm * 1000))), ' por calles nuevas'));
-    }
-    return h('ul', { class: 'sg-stats' }, items);
-  }
+  const errorBox = () => (ed.error ? h('p', { class: 'notice', role: 'alert' }, icon('alert', { size: 20 }), h('span', null, ed.error)) : null);
 
   function renderPanel() {
     if (!ed) return;
     panel.hidden = false;
     document.getElementById('sheetSummary').textContent = summaryText();
-    if (ed.mode === 'review') { panel.replaceChildren(reviewView()); return; }
-    const s = ed.s;
-    const r = s.routeId ? routeOf(s.routeId) : null;
-    const color = safeColor(r && r.color);
-    const kinds = r ? ['fix', 'gone'] : ['new'];
-    const kindRadios = h('fieldset', { class: 'sg-kinds' }, h('legend', null, '¿Qué quieres sugerir?'),
-      kinds.map((k) => h('label', { class: 'sg-kind' },
-        h('input', { type: 'radio', name: 'sgKind', value: k, checked: s.kind === k, onchange: () => { s.kind = k; ed.dirty = true; ed.shared = null; drawAll(); renderPanel(); updateToolbar(); scheduleSave(); } }),
-        h('span', null, k === 'fix' ? 'El recorrido cambió' : k === 'gone' ? 'Esta ruta ya no pasa / no opera' : 'Una ruta que no está en Cupo'))));
-
-    const head = h('header', { class: 'sg-head' },
-      h('button', { type: 'button', class: 'back-btn', onclick: cancel }, icon('back', { size: 18 }), 'Salir del editor'),
-      h('div', { class: 'sg-title-row' },
-        r ? h('span', { class: 'chip chip--xl', style: { '--c': color, '--on': textOn(color) } }, r.code) : h('span', { class: 'sg-newbadge' }, icon('pin', { size: 26 })),
-        h('div', null,
-          h('p', { class: 'sg-kicker' }, 'Sugerencia para la comunidad'),
-          h('h2', { class: 'rdetail-name' }, r ? `Ruta ${r.code}` : 'Ruta nueva'),
-          r ? h('p', { class: 'muted small' }, r.name) : null)));
-
-    const how = s.kind === 'gone' ? h('p', { class: 'note' }, icon('info', { size: 16 }), 'No necesitas dibujar nada. Cuéntanos desde cuándo dejó de pasar o qué la reemplazó.')
-      : h('details', { class: 'sg-how', open: !ed.undo.length },
-        h('summary', null, 'Cómo dibujar'),
-        h('ul', { class: 'tips' },
-          r ? h('li', null, 'La línea naranja es tu propuesta; la gris punteada es el recorrido que tiene Cupo hoy.') : null,
-          h('li', null, 'Toca el mapa para añadir un tramo. Con "Seguir calles" el tramo va por las calles; si no, en línea recta.'),
-          h('li', null, 'Toca un punto naranja para seleccionarlo: los toques siguientes continúan desde ahí.'),
-          h('li', null, 'Arrastra un punto para moverlo, o un punto blanco pequeño para añadir uno en la mitad.'),
-          h('li', null, 'Para cambiar una parte: selecciona un punto, toca "Rehacer tramo" y luego el otro extremo.'),
-          h('li', null, 'Las flechas muestran el sentido del bus. A es el inicio y B el final.')));
-
-    const tools = s.kind === 'gone' ? null : h('div', { class: 'sg-tools' },
-      h('button', { type: 'button', class: 'btn', onclick: reverse, disabled: ed.coords.length < 2 }, icon('swap', { size: 18 }), 'Invertir sentido'),
-      ed.template.length > 1 ? h('button', { type: 'button', class: 'btn', onclick: restoreTemplate }, icon('undo', { size: 18 }), 'Volver al recorrido actual') : null,
-      h('button', { type: 'button', class: 'btn', onclick: clearAll, disabled: !ed.coords.length }, icon('trash', { size: 18 }), 'Empezar de cero'),
-      field('sgTpl', 'Copiar el recorrido de otra ruta como base',
-        h('select', { id: 'sgTpl', class: 'sg-input', onchange: (e) => { if (e.target.value) useTemplate(e.target.value); e.target.value = ''; } },
-          h('option', { value: '' }, 'Elegir ruta…'),
-          getRoutes().map((x) => h('option', { value: x.id }, `${x.code} · ${x.name}`)))));
-
-    const descField = field('sgComment', s.kind === 'gone' ? 'Cuéntanos qué pasó *' : 'Describe tu sugerencia *',
-      h('textarea', {
-        id: 'sgComment', class: 'sg-input', rows: '3', maxlength: String(LIMITS.comment), required: true,
-        placeholder: s.kind === 'gone' ? 'Ej.: Desde noviembre ya no entra al barrio, la reemplazó la P8.'
-          : s.kind === 'new' ? 'Ej.: Sale de Lusitania, baja por la Cl 45 y llega al centro por la Kr 15.'
-            : 'Ej.: Desde noviembre sube por la Cl 105 hasta la Kr 5.',
-        oninput: (e) => { s.comment = e.target.value; ed.dirty = true; ed.shared = null; updateNote(); scheduleSave(); },
-      }, s.comment || ''),
-      'Se muestra junto a la ruta en el mapa para que se entienda tu cambio. No escribas datos personales.');
-
-    const form = h('div', { class: 'sg-form' },
-      kindRadios,
-      descField,
-      s.kind === 'new' ? field('sgName', 'Nombre o barrios que recorre *', textInput('sgName', 'name', LIMITS.name, { placeholder: 'Ej.: Lusitania – Cañaveral – Centro', required: true })) : null,
-      s.kind === 'new' ? h('div', { class: 'sg-two' },
-        field('sgCode', 'Número o código', textInput('sgCode', 'code', LIMITS.code, { placeholder: 'Ej.: 12B' })),
-        field('sgCompany', 'Empresa', textInput('sgCompany', 'company', LIMITS.company, { placeholder: 'Ej.: Lusitania' }))) : null,
-      s.kind !== 'gone' ? h('label', { class: 'sg-check' },
-        h('input', { type: 'checkbox', checked: !!s.loop, onchange: (e) => { s.loop = e.target.checked; ed.dirty = true; ed.shared = null; drawAll(); scheduleSave(); } }),
-        h('span', null, 'Es circular: al llegar al final (B) vuelve al inicio (A)')) : null);
-
-    const errs = ed.errors.length ? h('div', { class: 'notice', role: 'alert' }, icon('alert', { size: 20 }), h('ul', null, ed.errors.map((e) => h('li', null, e))), h('span')) : null;
-
-    panel.replaceChildren(h('div', { class: 'sg' },
-      head, how, statsEl(), tools, form, errs,
-      ed.shared ? shareBox() : h('div', { class: 'sg-actions' },
-        h('button', { type: 'button', class: 'btn btn--primary', onclick: finish }, icon('check', { size: 18 }), remoteEnabled() ? 'Terminar y enviar' : 'Terminar y compartir'),
-        h('button', { type: 'button', class: 'btn', onclick: () => { persistDraft(); announce('Borrador guardado en este teléfono.'); renderPanel(); } }, 'Guardar borrador')),
-      h('p', { class: 'fine' }, ed.status === 'sent' ? 'Ya enviaste esta sugerencia. Si la cambias y terminas otra vez, se envía como una nueva.' : ed.status === 'shared' ? 'Ya compartiste esta sugerencia. Si la cambias, compártela de nuevo.' : 'Se guarda sola en este teléfono mientras dibujas. Nadie más la ve hasta que la compartas.')));
+    const view = { pick: pickView, draw: drawView, describe: describeView, done: doneView, review: reviewView }[ed.step];
+    panel.replaceChildren(h('div', { class: 'sg' }, view()));
   }
 
-  function currentSuggestion() {
-    return makeSuggestion({ ...ed.s, coords: ed.coords });
+  function pickView() {
+    const choice = (title, sub, ic, onclick) => h('button', { type: 'button', class: 'sg-choice', onclick },
+      icon(ic, { size: 24 }), h('span', null, h('strong', null, title), h('span', null, sub)), icon('chevron', { size: 18, cls: 'sg-choice-chev' }));
+    return [
+      header(`¿Qué pasa con la ruta ${ed.route.code}?`),
+      h('div', { class: 'sg-choices' },
+        choice('El recorrido está mal', 'Dibuja en el mapa por dónde pasa de verdad.', 'edit', () => {
+          ed.kind = 'fix'; go('draw'); announce('Toca la línea gris donde el bus empieza a ir por otro lado.');
+        }),
+        choice('Ya no pasa o no existe', 'Solo cuéntanos qué pasó.', 'alert', () => { ed.kind = 'gone'; go('describe'); })),
+    ];
   }
 
-  function finish() {
-    const s = currentSuggestion();
-    const errs = validateSuggestion(s, routeIds());
-    if (s.comment.length < MIN_DESC) errs.push(s.kind === 'gone' ? 'Cuéntanos qué pasó con la ruta (unas palabras).' : 'Describe tu sugerencia en unas palabras: qué cambia y por dónde.');
-    ed.errors = errs;
-    if (errs.length) { renderPanel(); announce(`Falta algo: ${errs[0]}`); return; }
-    const link = suggestionLink(s, location.href.split('#')[0]);
-    ed.shared = { s, link, sent: false };
-    ed.status = 'shared';
-    ed.dirty = false;
-    upsertStored(s, 'shared');
-    renderPanel();
-    const box = panel.querySelector('.sg-share');
-    if (box) box.scrollIntoView({ block: 'nearest' });
-    if (remoteEnabled()) send(s, panel.querySelector('.sg-status'));
-    else announce('Sugerencia lista. Compártela con el enlace o descárgala.');
-  }
-
-  function shareBox() {
-    const { s, link } = ed.shared;
-    const status = h('p', { class: 'sg-status', role: 'status' });
-    const shareText = `Sugerencia para Cupo: ${KIND_LABEL[s.kind]}${s.code ? ` · ruta ${s.code}` : ''}${s.name && s.kind === 'new' ? ` · ${s.name}` : ''}`;
-    const canShare = typeof navigator.share === 'function';
-    return h('section', { class: 'sg-share', 'aria-label': 'Compartir sugerencia' },
-      h('h3', null, 'Tu sugerencia está lista'),
-      h('p', { class: 'small' }, remoteEnabled()
-        ? 'La enviamos a Cupo para revisarla. Si quieres, compártela también con este enlace.'
-        : 'Envía este enlace a quien mantiene Cupo (por WhatsApp o correo). Al abrirlo verá tu recorrido sobre el mapa.'),
-      h('label', { class: 'sr-only', for: 'sgLink' }, 'Enlace de la sugerencia'),
-      h('input', { id: 'sgLink', class: 'sg-input sg-link', type: 'text', readonly: true, value: link, onfocus: (e) => e.target.select() }),
+  function drawView() {
+    return [
+      header(ed.kind === 'new' ? 'Dibuja la ruta' : `Corrige la ruta ${ed.route.code}`),
+      h('ol', { class: 'sg-steps' },
+        ed.kind === 'fix'
+          ? [h('li', null, 'Toca la ', h('strong', null, 'línea gris'), ' donde el bus se desvía.'),
+            h('li', null, 'Toca por donde pasa de verdad. La línea sigue las calles sola.'),
+            h('li', null, 'Termina otra vez sobre la línea gris y toca ', h('strong', null, 'Listo'), '.')]
+          : [h('li', null, 'Toca donde empieza la ruta.'),
+            h('li', null, 'Sigue tocando por donde pasa. La línea sigue las calles sola.'),
+            h('li', null, 'Cuando llegues al final, toca ', h('strong', null, 'Listo'), '.')]),
+      errorBox(),
       h('div', { class: 'sg-actions' },
-        remoteEnabled() && !ed.shared.sent ? h('button', { type: 'button', class: 'btn btn--primary sg-resend', onclick: () => send(s, status) }, 'Enviar a Cupo') : null,
-        canShare ? h('button', { type: 'button', class: `btn ${remoteEnabled() ? '' : 'btn--primary'}`, onclick: async () => {
-          try { await navigator.share({ title: 'Sugerencia para Cupo', text: shareText, url: link }); status.textContent = 'Compartida.'; } catch (e) { if (e && e.name !== 'AbortError') status.textContent = 'No se pudo abrir el menú de compartir. Copia el enlace.'; }
-        } }, 'Compartir') : null,
-        h('button', { type: 'button', class: `btn ${canShare || remoteEnabled() ? '' : 'btn--primary'}`, onclick: () => copy(link, status) }, 'Copiar enlace'),
-        h('button', { type: 'button', class: 'btn', onclick: () => download(s) }, 'Descargar archivo')),
-      status,
-      h('button', { type: 'button', class: 'btn btn--dark', onclick: exit }, 'Cerrar el editor'));
+        h('button', { type: 'button', class: 'btn btn--primary', onclick: doneDrawing, disabled: ed.taps.length < 2 }, icon('check', { size: 18 }), 'Listo')),
+    ];
   }
 
-  async function copy(text, status) {
-    try { await navigator.clipboard.writeText(text); status.textContent = 'Enlace copiado.'; } catch {
-      const inp = panel.querySelector('#sgLink');
-      if (inp) { inp.focus(); inp.select(); }
-      status.textContent = 'Selecciona el enlace y cópialo.';
-    }
-    announce(status.textContent);
+  function describeView() {
+    const r = ed.route;
+    const gone = ed.kind === 'gone';
+    const title = gone ? `La ruta ${r.code} ya no pasa` : ed.kind === 'new' ? 'Cuéntanos de esta ruta' : '¿Qué cambió?';
+    const area = h('textarea', {
+      id: 'sgComment', class: 'sg-input', rows: '3', maxlength: String(LIMITS.comment),
+      placeholder: gone ? 'Ej.: Desde noviembre ya no entra al barrio.' : ed.kind === 'new' ? 'Ej.: Sale de Lusitania y llega al centro por la Kr 15.' : 'Ej.: Ahora sube por la Cl 105 hasta la Kr 5.',
+      oninput: (e) => { ed.comment = e.target.value; },
+    }, ed.comment);
+    const nameIn = ed.kind === 'new' ? h('input', {
+      id: 'sgName', class: 'sg-input', type: 'text', maxlength: String(LIMITS.name), autocomplete: 'off', value: ed.name,
+      placeholder: 'Ej.: Ruta 12B Lusitania – Centro', oninput: (e) => { ed.name = e.target.value; },
+    }) : null;
+    return [
+      header(title),
+      !gone && ed.result ? h('p', { class: 'note' }, icon('info', { size: 16 }), r ? 'En naranja, cómo quedaría la ruta. En gris, como está hoy.' : `Tu ruta mide ${fmtKm(lengthM(ed.result.coords))}.`) : null,
+      nameIn ? h('div', { class: 'sg-field' }, h('label', { for: 'sgName' }, 'Número o nombre de la ruta'), nameIn) : null,
+      h('div', { class: 'sg-field' },
+        h('label', { for: 'sgComment' }, gone ? '¿Qué pasó?' : 'Explícalo en una frase'), area,
+        h('p', { class: 'sg-help' }, 'Se muestra a quien revisa. No escribas datos personales.')),
+      errorBox(),
+      h('div', { class: 'sg-actions' },
+        h('button', { type: 'button', class: 'btn btn--primary', onclick: submit, disabled: ed.sending }, icon('check', { size: 18 }), ed.sending ? 'Enviando…' : 'Enviar'),
+        gone ? null : h('button', { type: 'button', class: 'btn', onclick: () => go('draw') }, 'Volver a dibujar')),
+    ];
   }
 
-  function download(s) {
-    const blob = new Blob([JSON.stringify(s, null, 1)], { type: 'application/json' });
-    const a = h('a', { href: URL.createObjectURL(blob), download: `cupo-sugerencia-${(s.code || s.kind).replace(/[^\w-]+/g, '')}-${s.id}.json` });
-    document.body.appendChild(a);
-    a.click();
-    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  function doneView() {
+    const link = ed.fallbackLink;
+    return [
+      header('¡Gracias!'),
+      h('p', null, ed.sent ? 'Recibimos tu reporte. Lo revisamos y, si está bien, se ve en el mapa para todos.' : 'No pudimos enviarlo ahora. Puedes mandar este enlace a Cupo.'),
+      link ? h('input', { class: 'sg-input sg-link', type: 'text', readonly: true, value: link, 'aria-label': 'Enlace del reporte', onfocus: (e) => e.target.select() }) : null,
+      h('div', { class: 'sg-actions' },
+        link ? h('button', { type: 'button', class: 'btn', onclick: async (e) => {
+          try { await navigator.clipboard.writeText(link); e.target.textContent = 'Copiado'; } catch { panel.querySelector('.sg-link').select(); }
+        } }, 'Copiar enlace') : null,
+        h('button', { type: 'button', class: 'btn btn--primary', onclick: close }, 'Listo')),
+    ];
   }
 
-  async function send(s, status) {
-    const btn = panel.querySelector('.sg-resend');
-    if (btn) btn.disabled = true;
-    if (status) status.textContent = 'Enviando…';
-    let msg;
-    try {
-      await sendSuggestion(s); // 'dup' = this exact suggestion already arrived
-      msg = '¡Gracias! Recibimos tu sugerencia. La revisaremos pronto.';
-      upsertStored(s, 'sent');
-      if (ed && ed.shared && ed.shared.s.id === s.id) { ed.shared.sent = true; ed.wasSent = true; ed.status = 'sent'; }
-      if (btn) btn.remove();
-    } catch (err) {
-      msg = `${err && err.message ? err.message : 'No pudimos enviarla.'} Puedes intentar de nuevo, o compartir el enlace.`;
-      if (btn) btn.disabled = false;
-    }
-    if (status && status.isConnected) status.textContent = msg;
-    announce(msg);
-  }
-
-  function persistDraft() {
-    if (!ed || ed.mode !== 'edit') return;
-    if (!ed.coords.length && !ed.s.comment && !ed.s.name) return; // nothing worth keeping yet
-    if (!upsertStored(currentSuggestion(), (ed.status === 'shared' || ed.status === 'sent') && !ed.dirty ? ed.status : 'draft')) {
-      announce('No hay espacio para guardar el borrador en este navegador.');
-    }
-  }
-  function scheduleSave() {
-    // editing a suggestion that was already sent starts a new one; the sent one stays as it was
-    if (ed && ed.wasSent && ed.dirty) { ed.s = { ...ed.s, id: newId() }; ed.wasSent = false; ed.status = 'draft'; }
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(persistDraft, 800);
-    document.getElementById('sheetSummary').textContent = summaryText();
-  }
-
-  // ================================================================ review view
   function reviewView() {
-    const s = ed.s;
+    const s = ed.review;
+    if (!s) return [h('button', { type: 'button', class: 'back-btn', onclick: close }, icon('back', { size: 18 }), 'Cerrar'), errorBox()];
     const r = s.routeId ? routeOf(s.routeId) : null;
-    const color = safeColor(r && r.color);
-    const c = r && ed.coords.length > 1 ? compareLines(ed.template, ed.coords) : null;
-    const created = s.created && !Number.isNaN(Date.parse(s.created)) ? new Date(s.created).toLocaleDateString('es-CO', { day: 'numeric', month: 'long', year: 'numeric' }) : '';
-    const rows = [
-      ['Tipo', KIND_LABEL[s.kind] || '—'],
-      ['Ruta', r ? `${r.code} · ${r.name}` : s.kind === 'new' ? [s.code, s.name].filter(Boolean).join(' · ') : s.routeId],
-      ['Empresa', s.kind === 'new' ? s.company : ''],
-      ['Recorrido', ed.coords.length > 1 ? `${fmtKm(lengthM(ed.coords))}${s.loop ? ' · circular' : ''}` : ''],
-      ['Comparado con Cupo', c ? `Mantiene ${pct(c.kept)} del trazado actual · ${fmtKm(Math.max(0, (1 - c.shared) * c.newKm * 1000))} por calles nuevas` : ''],
-      ['Fecha', created],
-      ['Datos de Cupo usados', s.dataVersion],
-      ['Identificador', s.id],
-    ].filter(([, v]) => v);
-    return h('div', { class: 'sg' },
-      h('button', { type: 'button', class: 'back-btn', onclick: exit }, icon('back', { size: 18 }), 'Cerrar'),
-      h('header', { class: 'sg-title-row' },
-        r ? h('span', { class: 'chip chip--xl', style: { '--c': color, '--on': textOn(color) } }, r.code) : h('span', { class: 'sg-newbadge' }, icon('pin', { size: 26 })),
-        h('div', null, h('p', { class: 'sg-kicker' }, 'Sugerencia de la comunidad'), h('h2', { class: 'rdetail-name' }, KIND_LABEL[s.kind] || 'Sugerencia'))),
-      ed.errors.length ? h('div', { class: 'notice', role: 'alert' }, icon('alert', { size: 20 }), h('ul', null, ed.errors.map((e) => h('li', null, e))), h('span')) : null,
+    return [
+      h('button', { type: 'button', class: 'back-btn', onclick: close }, icon('back', { size: 18 }), 'Cerrar'),
+      h('h2', { class: 'rdetail-name' }, `${KIND_LABEL[s.kind] || 'Sugerencia'}${r ? ` · ruta ${r.code}` : s.name ? ` · ${s.name}` : ''}`),
+      errorBox(),
       s.comment ? h('blockquote', { class: 'sg-quote' }, s.comment) : null,
-      ed.coords.length > 1 ? h('p', { class: 'note' }, icon('info', { size: 16 }), r ? 'Naranja: la propuesta. Gris punteado: el recorrido que tiene Cupo hoy.' : 'Naranja: el recorrido propuesto.') : null,
-      h('dl', { class: 'kvs' }, rows.map(([k, v]) => h('div', { class: 'kv' }, h('dt', null, k), h('dd', null, v)))),
-      ed.errors.length ? null : h('div', { class: 'sg-actions' },
-        h('button', { type: 'button', class: 'btn btn--primary', onclick: () => download(makeSuggestion({ ...s, coords: ed.coords })) }, 'Descargar archivo'),
-        h('button', { type: 'button', class: 'btn', onclick: () => {
-          const copyS = makeSuggestion({ ...s, id: newId(), created: undefined, coords: ed.coords });
-          openEditor(copyS, ed.template);
-        } }, 'Editar a partir de esta')),
-      ed.errors.length ? null : h('p', { class: 'fine' }, 'Para aplicarla a los datos: descarga el archivo y corre "py -3 tools/apply_suggestion.py <archivo>" y luego "py -3 tools/build_data.py".'));
+      (s.coords || []).length > 1 ? h('p', { class: 'note' }, icon('info', { size: 16 }), r ? 'Naranja: la propuesta. Gris: la ruta hoy.' : 'Naranja: el recorrido propuesto.') : null,
+      h('p', { class: 'fine' }, 'Las sugerencias se revisan en el panel de administración.'),
+    ];
   }
 
-  // ================================================================ "Mis sugerencias" (routes tab)
-  function mineList() {
-    const list = loadStore();
-    const wrap = h('section', { class: 'sg-mine', 'aria-label': 'Sugerencias de rutas' });
-    const fileInput = h('input', {
-      type: 'file', accept: '.json,application/json', class: 'sr-only', id: 'sgFile', onchange: async (e) => {
-        const f = e.target.files && e.target.files[0];
-        e.target.value = '';
-        if (!f) return;
-        try {
-          if (f.size > 2e6) throw new Error('grande');
-          openReview(parseSuggestionText(await f.text()), 'file');
-        } catch { announce('Ese archivo no es una sugerencia de Cupo.'); window.alert('Ese archivo no es una sugerencia de Cupo.'); }
-      },
+  // ================================================================ send
+  async function submit() {
+    const comment = cleanText(ed.comment);
+    if (ed.kind === 'new' && !cleanText(ed.name)) { ed.error = 'Escribe el número o el nombre de la ruta.'; renderPanel(); panel.querySelector('#sgName').focus(); return; }
+    if (comment.length < MIN_DESC) { ed.error = 'Escribe una frase corta para que entendamos el cambio.'; renderPanel(); panel.querySelector('#sgComment').focus(); return; }
+    const r = ed.route;
+    const res = ed.result || { coords: [] };
+    const s = makeSuggestion({
+      kind: ed.kind, routeId: r ? r.id : null, code: r ? r.code : '', name: r ? r.name : ed.name, company: r ? r.company || '' : '',
+      loop: !!res.loop, comment, coords: res.coords, dataVersion: getDataVersion(),
     });
-    wrap.append(
-      h('div', { class: 'sg-mine-head' },
-        h('button', { type: 'button', class: 'btn btn--dark', onclick: () => startNew() }, icon('pin', { size: 18 }), 'Sugerir una ruta nueva'),
-        h('label', { class: 'btn', for: 'sgFile' }, 'Abrir archivo'), fileInput),
-      h('p', { class: 'fine' }, '¿Una ruta cambió de recorrido? Ábrela y toca "Sugerir cambio".'));
+    const errs = validateSuggestion(s, routeIds());
+    if (errs.length) { ed.error = errs[0]; renderPanel(); return; }
+    ed.sending = true; ed.error = ''; renderPanel();
+    let sent = false;
+    if (remoteEnabled()) {
+      try { await sendSuggestion(s); sent = true; } catch (err) { console.warn(err); }
+    }
+    if (!ed) return;
+    ed.sending = false;
+    ed.sent = sent;
+    if (sent) rememberSent(s);
+    else ed.fallbackLink = suggestionLink(s, location.href.split('#')[0]);
+    go('done');
+    announce(sent ? '¡Gracias! Recibimos tu reporte.' : 'No pudimos enviarlo. Copia el enlace.');
+  }
+
+  // ================================================================ routes tab: "Falta una ruta" + what this phone sent
+  function mineList() {
+    const list = loadSent();
+    const wrap = h('section', { class: 'sg-mine', 'aria-label': 'Reportes de rutas' },
+      h('button', { type: 'button', class: 'btn btn--dark', onclick: () => startNew() }, icon('pin', { size: 18 }), 'Falta una ruta'),
+      h('p', { class: 'fine' }, '¿Una ruta está mal? Ábrela y toca "Reportar un error".'));
     if (list.length) {
-      wrap.append(h('p', { class: 'list-head' }, 'Mis sugerencias'),
-        h('ul', { class: 'route-list' }, list.map(({ s, status, updated }) => {
+      wrap.append(h('p', { class: 'list-head' }, 'Tus reportes'),
+        h('ul', { class: 'route-list' }, list.map(({ s, updated }) => {
           const r = s.routeId ? routeOf(s.routeId) : null;
-          const title = s.kind === 'new' ? (s.name || 'Ruta nueva sin nombre') : `Ruta ${s.code || s.routeId}`;
+          const title = s.kind === 'new' ? (s.name || 'Ruta nueva') : `Ruta ${s.code || s.routeId}`;
           const date = new Date(updated).toLocaleDateString('es-CO', { day: 'numeric', month: 'short' });
           return h('li', { class: 'sg-mine-item' },
-            h('button', { type: 'button', class: 'route-item', onclick: () => resume(s.id) },
-              r ? h('span', { class: 'chip', style: { '--c': safeColor(r.color), '--on': textOn(safeColor(r.color)) } }, r.code) : h('span', { class: 'chip', style: { '--c': EDIT_COLOR, '--on': '#fff' } }, '+'),
+            h('div', { class: 'route-item' },
+              r ? h('span', { class: 'chip', style: { '--c': safeColor(r.color), '--on': textOn(safeColor(r.color)) } }, r.code) : h('span', { class: 'chip', style: { '--c': DRAW_COLOR, '--on': '#fff' } }, '+'),
               h('span', { class: 'route-item-txt' }, h('strong', null, title),
                 s.comment ? h('span', { class: 'sg-mine-desc' }, `«${s.comment}»`) : null,
-                h('span', null, `${KIND_LABEL[s.kind]} · ${status === 'draft' ? 'borrador' : status === 'sent' ? 'enviada' : 'compartida'} · ${date}`)),
-              icon('chevron', { size: 18, cls: 'route-item-chev' })),
-            h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Borrar sugerencia: ${title}`, onclick: () => {
-              if (window.confirm(`¿Borrar "${title}" de este teléfono?`)) { removeStored(s.id); wrap.replaceWith(mineList()); }
-            } }, icon('trash', { size: 18 })));
+                h('span', null, `${KIND_LABEL[s.kind]} · enviado el ${date}`))),
+            h('button', { type: 'button', class: 'icon-btn', 'aria-label': `Quitar de la lista: ${title}`, onclick: () => { forgetSent(s.id); wrap.replaceWith(mineList()); } }, icon('trash', { size: 18 })));
         })));
     }
     return wrap;
   }
 
-  return { active, startFix, startNew, resume, openReview, handleHash, mineList, exit, cancel, summaryText };
+  return { active, startFix, startNew, openReview, handleHash, mineList, exit: close, cancel, summaryText };
 }

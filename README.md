@@ -13,7 +13,9 @@ Abrir http://localhost:8080 (necesita servidor: no funciona abriendo el archivo 
 - Fuente: https://www.amb.gov.co/rutas-publico-colectivo-complementario/ (45 rutas).
 - El trazado de cada ruta sale del mapa de Google My Maps embebido en esa página (export KML) → `data/raw/kml/`.
 - Rutas SITME (Sistema Integrado de Transporte Metropolitano): hoy en el AMB solo operan el bus urbano (colectivo, datos del AMB) y el SITME, que reemplazó la operación de Metrolínea (Metrolínea S.A. sigue como ente gestor). El SITME no publica trazados (el visor de rutas de su web no carga datos). `data/raw/sitme.json` guarda el recorrido oficial publicado y puntos de referencia; `py -3 tools/build_sitme.py [--fetch]` une esos puntos por la red vial de OSM respetando sentidos viales → `data/raw/sitme_traces.json`. En la app salen como «SITME · Trazado aproximado» con enlace a la fuente.
-- Regenerar `data/routes.json` (45 rutas AMB + SITME): `py -3 tools/build_data.py`
+- Rutas y tramos extra trazados desde sus paradas (F1, F2, P1, P2, P3, P8, P10, P14, P18, P19, 21A; extensiones de la 17 y la 36): los puntos de referencia y el trazador viven en `privado/rutas_extra/` (fuera de git); salen como «Trazado aproximado».
+- Sugerencias de la comunidad (`docs/PLAN_SUGERENCIAS.md`): en la app, «Sugerir cambio» (detalle de una ruta) o «Sugerir una ruta nueva» (pestaña Rutas) abre un editor en el mapa; la sugerencia se comparte como enlace `#sug=…` o archivo `.json`. Para aplicarla: `py -3 tools/apply_suggestion.py <archivo o enlace>` (guarda en `data/raw/community.json`; `--list`, `--remove <id>`, `--dry-run`, `--force`) y luego `build_data.py`. Con Supabase configurado (`docs/SUPABASE.md`, `supabase/schema.sql`, claves públicas en `js/config.js`) las sugerencias llegan solas, se revisan en `admin.html` (login con Google; solo cuentas en `private.admins`) y las aceptadas se ven en la app al instante; `py -3 tools/pull_accepted.py` las integra en los datos.
+- Regenerar `data/routes.json` (45 rutas AMB + SITME + rutas extra + comunidad; necesita `privado/rutas_extra/`): `py -3 tools/build_data.py`
 - Red peatonal `data/walk.json` (OpenStreetMap, ODbL): `py -3 tools/build_walk.py --fetch` (descarga de Overpass; sin `--fetch` reusa `data/raw/osm/walk.json`, que no se versiona). Las caminatas se miden y dibujan por calles, andenes, escaleras y puentes; si no carga, se estiman en línea recta.
 
 ## Pruebas del motor de rutas
@@ -31,4 +33,4 @@ node --test
 - Tiempos aproximados (bus 17 km/h, caminar 4,5 km/h sin contar pendientes, espera = mitad de la frecuencia publicada).
 - Las caminatas dependen de qué tan completo esté OpenStreetMap: un sendero que no esté mapeado no se usa.
 - Se asume que el orden del trazado KML es el sentido de circulación.
-- Del SITME solo están P16N y P16S (las únicas vigentes con recorrido calle por calle publicado). PTB y PTN se retiraron el 31-may-2026 (Vanguardia). Rutas SITME vigentes sin recorrido publicado y por eso ausentes: P1, P2, P3, P8, P10, P14, P19 (nueva desde 31-may-2026), RD15 y RD27.
+- Del SITME solo están P16N y P16S (las únicas vigentes con recorrido calle por calle publicado). PTB y PTN se retiraron el 31-may-2026 (Vanguardia). Las P1, P2, P3, P8, P10, P14, P18 y P19 no tienen recorrido oficial publicado: se dibujan aproximadas desde sus paradas. Siguen ausentes RD15 y RD27.

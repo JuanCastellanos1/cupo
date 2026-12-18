@@ -6,6 +6,9 @@ import { reverseStreet } from './geocode.js';
 import { createCombobox } from './combobox.js';
 import { createMapView } from './mapview.js';
 import { createSheet } from './sheet.js';
+import { createSuggest } from './suggest.js';
+import { fetchAccepted } from './remote.js';
+import { applyAccepted } from './suggest-core.js';
 
 const $ = (id) => document.getElementById(id);
 const desktopMq = window.matchMedia('(min-width: 900px)');
@@ -34,6 +37,7 @@ const state = {
 let ui = {};
 let mapView = null;
 let sheet = null;
+let suggest = null;
 let planToken = 0;
 let streetCtrl = null;
 let focusAfterRender = null;
@@ -49,7 +53,9 @@ const routeOf = (id) => state.byId.get(String(id));
 const ptKey = (p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`;
 
 function insets() {
-  if (desktopMq.matches) return { t: 24, r: 24, b: 24, l: 24 };
+  const tb = document.querySelector('.sg-toolbar:not([hidden])');
+  if (desktopMq.matches) return { t: tb ? tb.getBoundingClientRect().bottom + 16 : 24, r: 24, b: 24, l: 24 };
+  if (tb) return { t: tb.getBoundingClientRect().bottom + 12, r: 14, b: Math.min(sheet.visible(), window.innerHeight * 0.5) + 10, l: 14 };
   const top = $('searchCard').getBoundingClientRect().bottom + 10;
   return { t: top, r: 14, b: Math.min(sheet.visible(), window.innerHeight * 0.5) + 10, l: 14 };
 }
@@ -288,7 +294,8 @@ function render() {
 
 function updateSummary() {
   let t;
-  if (state.tab === 'routes') t = state.routeId ? `Ruta ${codeOf(state.routeId)}` : `${state.routes.length} rutas`;
+  if (suggest && suggest.active()) t = suggest.summaryText();
+  else if (state.tab === 'routes') t = state.routeId ? `Ruta ${codeOf(state.routeId)}` : `${state.routes.length} rutas`;
   else if (state.status === 'results') {
     const o = state.options[state.selected] || state.options[0];
     t = state.selected === 'walk' ? 'Ir caminando' : `${fmtMin(o.totalMin)} min · ${o.buses} ${plural(o.buses, 'bus', 'buses')} · ${state.options.length} ${plural(state.options.length, 'opción', 'opciones')}`;
@@ -453,10 +460,15 @@ function sortedRoutes() {
     // AMB routes by number first, then SITME routes (codes like P16N) alphabetically
     const sa = a.system ? 1 : 0, sb = b.system ? 1 : 0;
     if (sa !== sb) return sa - sb;
-    const na = parseInt(a.code, 10) || 0;
-    const nb = parseInt(b.code, 10) || 0;
+    const na = parseInt(a.code, 10) || 1e6;
+    const nb = parseInt(b.code, 10) || 1e6;
     return na - nb || String(a.code).localeCompare(String(b.code));
   });
+}
+
+function renderMine() {
+  const host = $('sgMineHost');
+  if (host && suggest) host.replaceChildren(suggest.mineList());
 }
 
 function renderRouteList() {
@@ -498,9 +510,19 @@ function openRoute(id) {
           r.approx ? h('span', { class: 'tag tag--fast' }, 'Trazado aproximado') : null,
           h('span', { class: 'tag tag--soft' }, r.loop ? 'Circular' : 'Ida y regreso')))),
     h('p', { class: 'note' }, icon('info', { size: 16 }), 'Las flechas del mapa muestran el sentido del recorrido.'),
+    r.community ? h('p', { class: 'note note--warn' }, icon('info', { size: 16 }),
+      h('span', null, `Recorrido corregido con una sugerencia de la comunidad (${r.community.date}).${r.community.comment ? ` «${r.community.comment}»` : ''}`)) : null,
+    r.gone ? h('p', { class: 'note note--warn' }, icon('alert', { size: 16 }),
+      h('span', null, `La comunidad avisa que esta ruta podría ya no operar (${r.gone.date}).${r.gone.comment ? ` «${r.gone.comment}»` : ''}`)) : null,
     r.approx ? h('p', { class: 'note note--warn' }, icon('info', { size: 16 }),
-      h('span', null, 'El SITME no publica el mapa de esta ruta: la dibujamos por las calles de su recorrido oficial, así que puede variar en algunas cuadras. ',
+      h('span', null, r.sourceName === 'Comunidad'
+        ? 'Esta ruta la dibujó un usuario de Cupo y todavía no está confirmada por el operador. '
+        : r.sourceName === 'Paradas'
+        ? 'Esta ruta no tiene mapa oficial publicado: la dibujamos por las calles de sus paradas, así que puede variar en algunas cuadras. '
+        : 'El SITME no publica el mapa de esta ruta: la dibujamos por las calles de su recorrido oficial, así que puede variar en algunas cuadras. ',
         r.source ? h('a', { href: r.source, target: '_blank', rel: 'noopener noreferrer' }, `Fuente (${r.sourceDate || 'ver'})`) : null)) : null,
+    r.extNote ? h('p', { class: 'note note--warn' }, icon('info', { size: 16 }),
+      h('span', null, r.extNote)) : null,
     h('dl', { class: 'kvs' },
       row('Empresa', r.company),
       row('Terminal', r.terminal),
@@ -509,7 +531,10 @@ function openRoute(id) {
       row('Longitud', r.lengthKm ? `${String(r.lengthKm).replace('.', ',')} km` : ''),
       row('Cartel de ida', r.signIda),
       row('Cartel de regreso', r.signRegreso),
-      row('Recorrido', r.itinerary)));
+      row('Recorrido', r.itinerary)),
+    h('div', { class: 'sg-cta' },
+      h('p', null, h('strong', null, '¿Esta ruta ya no pasa por aquí?'), ' Dibuja el recorrido correcto en el mapa y compártelo.'),
+      h('button', { type: 'button', class: 'btn btn--dark', onclick: () => suggest.startFix(r.id) }, icon('edit', { size: 18 }), 'Sugerir cambio')));
   ui.routeDetail.replaceChildren(card);
   ui.routeDetail.hidden = false;
   $('routesIndex').hidden = true;
@@ -613,7 +638,7 @@ function wireUi() {
 
   $('routeFilter').addEventListener('input', (e) => { state.routeQuery = e.target.value; renderRouteList(); });
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.tab === 'routes' && state.routeId && !e.defaultPrevented) closeRoute();
+    if (e.key === 'Escape' && state.tab === 'routes' && state.routeId && !e.defaultPrevented && !(suggest && suggest.active())) closeRoute();
   });
 }
 
@@ -622,12 +647,14 @@ async function loadData() {
   const walkP = fetch('data/walk.json', { cache: 'no-cache' })
     .then((r) => (r.ok ? r.json() : null))
     .catch(() => null);
+  const acceptedP = fetchAccepted(); // community fixes you approved in the admin panel ([] if off or offline)
   const res = await fetch('data/routes.json', { cache: 'no-cache' });
   if (!res.ok) throw new Error(`routes.json ${res.status}`);
   const data = await res.json();
   const walkData = await walkP;
   if (!walkData) console.warn('walk.json no disponible: caminatas estimadas en línea recta');
-  state.routes = (data.routes || []).map((r) => ({ ...r, id: String(r.id), code: String(r.code ?? r.id) }));
+  const base = (data.routes || []).map((r) => ({ ...r, id: String(r.id), code: String(r.code ?? r.id) }));
+  state.routes = applyAccepted(base, await acceptedP).routes;
   state.byId = new Map(state.routes.map((r) => [r.id, r]));
   let s = 90; let n = -90; let w = 180; let e = -180;
   for (const r of state.routes) {
@@ -638,6 +665,7 @@ async function loadData() {
   const m = 0.03; // ~3 km margin
   state.bounds = state.routes.length ? { s: s - m, n: n + m, w: w - m, e: e + m } : null;
   state.network = buildNetwork(state.routes, walkData);
+  state.dataVersion = data.generated || '';
   $('routeCount').textContent = String(state.routes.length);
 }
 
@@ -658,10 +686,33 @@ async function boot() {
     },
   });
   wireUi();
+  suggest = createSuggest({
+    mapView, sheet, announce, routeOf, desktopMq, insets,
+    getRoutes: sortedRoutes,
+    getWalk: () => state.network && state.network.walk,
+    getDataVersion: () => state.dataVersion || '',
+    panel: $('suggestPanel'),
+    mapHost: document.querySelector('.map-wrap'),
+    onEnter: () => {
+      document.body.classList.add('is-suggesting');
+      for (const el of [$('planPanel'), $('routesPanel'), document.querySelector('.tabs')]) el.hidden = true;
+      $('sheetBody').scrollTop = 0;
+    },
+    onExit: () => {
+      document.body.classList.remove('is-suggesting');
+      document.querySelector('.tabs').hidden = false;
+      renderMine();
+      setTab(state.tab);
+      if (state.tab === 'routes' && state.routeId) openRoute(state.routeId);
+    },
+  });
   render();
   try {
     await loadData();
     renderRouteList();
+    renderMine();
+    suggest.handleHash();
+    window.addEventListener('hashchange', () => suggest.handleHash());
     if (state.origin && state.dest) maybePlan();
     else render();
   } catch (err) {

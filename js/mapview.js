@@ -76,8 +76,11 @@ export function createMapView({ el, onPick, onDragEnd, reduceMotion }) {
       .setLatLng(ll).setContent(node).openOn(map);
     setTimeout(() => a.focus({ preventScroll: true }), 0);
   }
-  map.on('click', (e) => openPick(e.latlng));
-  map.on('contextmenu', (e) => openPick(e.latlng));
+  // while the route-suggestion editor is open it takes the map taps instead of the origin/destination popup
+  let intercept = null;
+  map.on('click', (e) => (intercept ? intercept(e.latlng) : openPick(e.latlng)));
+  map.on('contextmenu', (e) => { if (!intercept) openPick(e.latlng); });
+  const setIntercept = (fn) => { intercept = fn || null; map.closePopup(); };
 
   // ---------- direction arrows (re-spaced on every zoom) ----------
   function arrowIcon(angle, color) {
@@ -89,7 +92,7 @@ export function createMapView({ el, onPick, onDragEnd, reduceMotion }) {
     });
   }
 
-  function buildArrows(coords, color, spacing = 120) {
+  function buildArrows(coords, color, spacing = 120, layer = arrowGroup) {
     const z = map.getZoom();
     const pts = coords.map((c) => map.project(c, z));
     let next = spacing / 2;
@@ -104,7 +107,7 @@ export function createMapView({ el, onPick, onDragEnd, reduceMotion }) {
         const t = (next - traveled) / d;
         const p = L.point(pts[i - 1].x + dx * t, pts[i - 1].y + dy * t);
         const angle = (Math.atan2(dx, -dy) * 180) / Math.PI;
-        L.marker(map.unproject(p, z), { icon: arrowIcon(angle, color), interactive: false, keyboard: false }).addTo(arrowGroup);
+        L.marker(map.unproject(p, z), { icon: arrowIcon(angle, color), interactive: false, keyboard: false }).addTo(layer);
         next += spacing;
         count++;
       }
@@ -203,5 +206,5 @@ export function createMapView({ el, onPick, onDragEnd, reduceMotion }) {
     map.setView([pt.lat, pt.lng], Math.max(map.getZoom(), zoom), { animate: !reduceMotion });
   }
 
-  return { map, setPoint, drawTrip, drawWalk, drawRoute, clearOverlay, flyTo, closePopup: () => map.closePopup() };
+  return { map, setPoint, drawTrip, drawWalk, drawRoute, clearOverlay, flyTo, fit, setIntercept, addArrows: (coords, color, layer, spacing = 140) => buildArrows(coords, color, spacing, layer), closePopup: () => map.closePopup() };
 }

@@ -46,6 +46,15 @@ const ICONS = {
   flag: '<path d="M6 21V4M6 5h11l-2.2 3.6L17 12H6"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5.2l3.4 2"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  // route-suggestion editor
+  undo: '<path d="M9 14L4.5 9.5 9 5"/><path d="M4.5 9.5H14a5.5 5.5 0 0 1 0 11h-3"/>',
+  redo: '<path d="M15 14l4.5-4.5L15 5"/><path d="M19.5 9.5H10a5.5 5.5 0 0 0 0 11h3"/>',
+  expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+  trash: '<path d="M4.5 6.5h15M9.5 6.5V4h5v2.5M6.5 6.5l1 14h9l1-14M10 10.5v6M14 10.5v6"/>',
+  reroute: '<circle cx="5.5" cy="18.5" r="2"/><circle cx="18.5" cy="5.5" r="2"/><path d="M7.5 18.5h6a3.5 3.5 0 0 0 0-7h-3a3.5 3.5 0 0 1 0-7h6"/>',
+  cutl: '<path d="M20 12H9M12.5 7.5L8 12l4.5 4.5M4 5v14"/>',
+  cutr: '<path d="M4 12h11M11.5 7.5L16 12l-4.5 4.5M20 5v14"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
   // place categories (autocomplete rows)
   food: '<path d="M7 3v8M4.8 3v5.2a2.2 2.2 0 0 0 4.4 0V3M7 11v10M17.5 21V3C15.3 4.2 14.5 7 14.5 10c0 1.5 1 2.5 3 2.5"/>',
   shop: '<path d="M5 8h14l-1 12.5H6z"/><path d="M9 8V6.5a3 3 0 0 1 6 0V8"/>',

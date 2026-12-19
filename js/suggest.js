@@ -12,6 +12,7 @@ import {
   lengthM, simplify, spliceRoute, LIMITS, MAX_POINTS, cleanText, hav,
 } from './suggest-core.js';
 import { remoteEnabled, sendSuggestion } from './remote.js';
+import { createCombobox } from './combobox.js';
 
 const STORE = 'cupo.suggestions.v1';
 const DRAW_COLOR = '#C2410C';
@@ -19,6 +20,10 @@ const BASE_COLOR = '#4B5563';
 const SNAP_M = 120;
 const MIN_DESC = 8;
 const LOOP_M = 150;
+const ANCHOR_M = 300;   // a fix starts on the grey line: a first tap this close snaps onto it
+const ON_LINE_M = 150;  // ...and ends on it: farther than this, the drawing is joined to the line along the streets
+const DRAW_ZOOM = 16;   // taps are imprecise when the whole city is on screen: zoom in on the first one
+const CITY = [7.1193, -73.1227];
 
 const KIND_LABEL = { fix: 'Recorrido corregido', new: 'Ruta nueva', gone: 'Ya no pasa' };
 const fmtKm = (m) => `${(m / 1000).toFixed(1).replace('.', ',')} km`;
@@ -48,7 +53,8 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
   const drawLayer = L.layerGroup().addTo(layer);
   const arrowLayer = L.layerGroup().addTo(layer);
   let ed = null;       // { step, kind, route, taps: [[lat,lng]], segs: [[pts]], comment, name, result, error, sending, sent }
-  let toolbar = null;
+  let tb = null;       // draw toolbar: { el, hint, row } (built once per drawing so the search box keeps its state)
+  let mapCtl = null;   // 'Centrar' button over the map while drawing
 
   const active = () => !!ed;
   const routeIds = () => new Set(getRoutes().map((r) => String(r.id)));
@@ -62,6 +68,7 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
     mapView.clearOverlay();
     mapView.setIntercept(onMapTap);
     map.on('zoomend', drawArrows);
+    showMapControls(true);
     go(ed.step);
     fit();
   }
@@ -70,9 +77,10 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
     if (!ed) return;
     mapView.setIntercept(null);
     map.off('zoomend', drawArrows);
+    showMapControls(false);
     layer.remove();
     [baseLayer, drawLayer, arrowLayer].forEach((l) => l.clearLayers());
-    if (toolbar) { toolbar.remove(); toolbar = null; }
+    if (tb) { tb.el.remove(); tb = null; }
     const wasReview = ed.step === 'review';
     ed = null;
     panel.replaceChildren();
@@ -82,8 +90,9 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
   }
 
   function cancel() {
-    if (ed && ed.step === 'draw' && ed.taps.length > 1 && !window.confirm('¿Salir? Se pierde lo que dibujaste.')) return;
+    if (ed && ed.step === 'draw' && ed.taps.length > 1 && !window.confirm('¿Salir sin enviar? Se borra lo que dibujaste.')) return;
     close();
+    announce('Saliste sin enviar nada.');
   }
 
   function go(step) {
@@ -93,7 +102,36 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
     drawAll();
     renderToolbar();
     renderPanel();
-    if (!desktopMq.matches) sheet.setSnap(step === 'draw' ? 'peek' : 'half', { silent: true });
+    // drawing: small sheet, big map. The new-route form takes the whole sheet; a fix keeps the map preview in view.
+    // In both, "Enviar" is pinned to the bottom of the sheet (.sg-actions is sticky).
+    if (!desktopMq.matches) sheet.setSnap(step === 'draw' ? 'peek' : step === 'describe' && ed.kind === 'new' ? 'full' : 'half', { silent: true });
+    // the toolbar and the smaller sheet change the free map area: frame the route again so it is not under them
+    if (step === 'draw' && ed.route && !ed.taps.length) requestAnimationFrame(fit);
+  }
+
+  // ================================================================ zoom + "Centrar" while the editor is open
+  function showMapControls(on) {
+    document.body.classList.toggle('sg-map-ctl', on);
+    if (map.zoomControl) map.zoomControl.setPosition(on ? 'bottomright' : 'topleft');
+    if (on && !mapCtl) {
+      const Ctl = L.Control.extend({
+        onAdd: () => {
+          const b = h('button', { type: 'button', class: 'sg-center', title: 'Centrar', 'aria-label': 'Centrar el mapa en la ruta' }, icon('locate', { size: 20 }));
+          L.DomEvent.disableClickPropagation(b);
+          b.addEventListener('click', recenter);
+          return b;
+        },
+      });
+      mapCtl = new Ctl({ position: 'bottomright' }).addTo(map);
+    } else if (!on && mapCtl) { mapCtl.remove(); mapCtl = null; }
+  }
+
+  function recenter() {
+    if (!ed) return;
+    const pts = [...(ed.route ? ed.route.coords : []), ...drawn(), ...(ed.review ? ed.review.coords || [] : [])];
+    if (pts.length > 1) mapView.fit(pts, insets());
+    else if (pts.length === 1) map.setView(pts[0], Math.max(map.getZoom(), DRAW_ZOOM));
+    else map.setView(CITY, 14);
   }
 
   // ================================================================ public entry points
@@ -149,11 +187,34 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
 
   const drawn = () => (ed.taps.length ? [ed.taps[0], ...ed.segs.flat()] : []);
 
+  /** Nearest point of the current route's line to p: { p: [lat,lng], d: meters }. */
+  function nearestOnRoute(p) {
+    const c = ed.route ? ed.route.coords : [];
+    const ky = 110574, kx = 111320 * Math.cos(p[0] * Math.PI / 180);
+    let best = { p: null, d: Infinity };
+    for (let k = 0; k + 1 < c.length; k++) {
+      const ax = (c[k][1] - p[1]) * kx, ay = (c[k][0] - p[0]) * ky;
+      const bx = (c[k + 1][1] - p[1]) * kx, by = (c[k + 1][0] - p[0]) * ky;
+      const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+      const t = l2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l2)) : 0;
+      const d = Math.hypot(ax + t * dx, ay + t * dy);
+      if (d < best.d) best = { d, p: [round6(c[k][0] + t * (c[k + 1][0] - c[k][0])), round6(c[k][1] + t * (c[k + 1][1] - c[k][1]))] };
+    }
+    return best;
+  }
+
   function onMapTap(ll) {
     if (!ed || ed.step !== 'draw') return;
     const p = [round6(ll.lat), round6(ll.lng)];
     if (!ed.taps.length) {
-      ed.taps.push(snapPt(p));
+      if (ed.kind === 'fix') {
+        const n = nearestOnRoute(p);
+        if (n.d > ANCHOR_M) { announce('Toca sobre la línea gris, o muy cerca, donde el bus se desvía.'); flashHint(); return; }
+        ed.taps.push(n.p);
+      } else {
+        ed.taps.push(snapPt(p));
+      }
+      if (map.getZoom() < DRAW_ZOOM) map.setView(ed.taps[0], DRAW_ZOOM);
     } else {
       if (drawn().length >= MAX_POINTS) { announce('El recorrido ya es muy largo.'); return; }
       const seg = streetPath(ed.taps[ed.taps.length - 1], p);
@@ -163,7 +224,7 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
     drawAll();
     renderToolbar();
     renderPanel();
-    announce(ed.taps.length === 1 ? 'Inicio marcado. Sigue tocando por donde pasa el bus.' : `Tramo añadido. Llevas ${fmtKm(lengthM(drawn()))}.`);
+    announce(ed.taps.length === 1 ? 'Listo el punto A. Ahora toca por donde pasa el bus.' : `Tramo añadido. Llevas ${fmtKm(lengthM(drawn()))}.`);
   }
 
   function undoTap() {
@@ -191,8 +252,19 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
 
   function doneDrawing() {
     if (drawn().length < 2) { announce('Toca al menos dos puntos en el mapa.'); return; }
+    if (ed.kind === 'fix') {
+      // the drawing has to come back to the grey line: if it stopped short, finish it along the streets
+      const last = ed.taps[ed.taps.length - 1];
+      const n = nearestOnRoute(last);
+      if (n.p && n.d > ON_LINE_M) {
+        const seg = streetPath(last, n.p);
+        ed.taps.push(seg[seg.length - 1]);
+        ed.segs.push(seg);
+        announce('Uní el final de tu dibujo con la línea gris por la calle más cercana.');
+      }
+    }
     if (ed.kind === 'fix' && !buildResult()) {
-      ed.error = 'Empieza o termina tu dibujo sobre la línea gris de la ruta, para saber dónde cambia.';
+      ed.error = 'No supimos dónde se une tu dibujo con la ruta. Toca "Borrar" y empieza sobre la línea gris.';
       renderPanel();
       announce(ed.error);
       return;
@@ -237,22 +309,69 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
   }
 
   // ================================================================ toolbar over the map (draw step only)
-  function renderToolbar() {
-    if (!ed || ed.step !== 'draw') { if (toolbar) { toolbar.remove(); toolbar = null; } return; }
+  function hintText() {
     const n = ed.taps.length;
-    const hint = n === 0
-      ? (ed.kind === 'fix' ? 'Toca la línea gris donde el bus empieza a ir por otro lado.' : 'Toca el mapa donde empieza la ruta.')
-      : ed.kind === 'fix' ? 'Toca por donde pasa de verdad, en el sentido del bus, hasta volver a la línea gris.'
-        : 'Sigue tocando por donde pasa el bus, hasta donde termina.';
-    const btn = (label, ic, onclick, extra = {}) => h('button', { type: 'button', class: 'sg-tbtn', onclick, ...extra }, icon(ic, { size: 18 }), h('span', null, label));
+    if (ed.kind === 'fix') {
+      if (n === 0) return '1. Toca la línea gris donde el bus se desvía.';
+      if (n === 1) return '2. Toca las calles por donde pasa de verdad. Nosotros unimos los puntos.';
+      return '3. Toca Listo cuando termines: lo unimos con la línea gris.';
+    }
+    if (n === 0) return '1. Busca el lugar donde empieza la ruta, o tócalo en el mapa.';
+    if (n === 1) return '2. Toca o busca el siguiente lugar. Unimos los puntos por las calles.';
+    return '3. Sigue agregando lugares hasta el final y toca Listo.';
+  }
+
+  function flashHint() {
+    if (!tb) return;
+    tb.hint.classList.remove('sg-hint--flash');
+    void tb.hint.offsetWidth;
+    tb.hint.classList.add('sg-hint--flash');
+  }
+
+  function buildToolbar() {
+    const input = h('input', {
+      id: 'sgSearch', type: 'text', role: 'combobox', 'aria-expanded': 'false', 'aria-controls': 'sgSearchList',
+      'aria-autocomplete': 'list', 'aria-haspopup': 'listbox', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false',
+      enterkeyhint: 'search', placeholder: 'Buscar un lugar o dirección', class: 'sg-search',
+    });
+    const list = h('ul', { id: 'sgSearchList', class: 'suggest sg-suggest', role: 'listbox', 'aria-label': 'Lugares', hidden: true });
+    createCombobox({
+      input, list, announce,
+      getBias: () => { const c = map.getCenter(); return { lat: c.lat, lng: c.lng }; },
+      onSelect: (pt) => {
+        map.setView([pt.lat, pt.lng], 17);
+        input.blur();
+        input.value = '';
+        // a chosen place is a point of the drawing, like a tap (except the first point of a fix, which must sit on the grey line)
+        if (ed && ed.step === 'draw' && (ed.kind === 'new' || ed.taps.length)) {
+          onMapTap({ lat: pt.lat, lng: pt.lng });
+          announce(`Marcamos ${pt.label} en tu dibujo.`);
+        } else {
+          announce(`El mapa está en ${pt.label}. Toca la línea gris donde el bus se desvía.`);
+        }
+      },
+    });
+    const hint = h('p', { class: 'sg-hint', 'aria-live': 'polite' });
+    const row = h('div', { class: 'sg-row' });
     const el = h('div', { class: 'sg-toolbar', role: 'toolbar', 'aria-label': 'Dibujar en el mapa' },
-      h('p', { class: 'sg-hint' }, hint),
-      h('div', { class: 'sg-row' },
-        btn('Deshacer', 'undo', undoTap, { disabled: !n }),
-        btn('Borrar', 'trash', clearDrawing, { disabled: !n }),
-        btn('Listo', 'check', doneDrawing, { class: 'sg-tbtn sg-tbtn--primary', disabled: n < 2 })));
-    if (toolbar) toolbar.replaceWith(el); else mapHost.appendChild(el);
-    toolbar = el;
+      hint,
+      h('div', { class: 'sg-searchfield' }, h('label', { class: 'sr-only', for: 'sgSearch' }, 'Buscar un lugar en el mapa'),
+        icon('search', { size: 18, cls: 'sg-search-ic' }), input, list),
+      row);
+    mapHost.appendChild(el);
+    return { el, hint, row };
+  }
+
+  function renderToolbar() {
+    if (!ed || ed.step !== 'draw') { if (tb) { tb.el.remove(); tb = null; } return; }
+    if (!tb) tb = buildToolbar();
+    const n = ed.taps.length;
+    tb.hint.textContent = hintText();
+    const btn = (label, ic, onclick, extra = {}) => h('button', { type: 'button', class: 'sg-tbtn', onclick, ...extra }, icon(ic, { size: 18 }), h('span', null, label));
+    tb.row.replaceChildren(
+      btn('Deshacer', 'undo', undoTap, { disabled: !n }),
+      btn('Borrar todo', 'trash', clearDrawing, { disabled: !n }),
+      btn('Listo', 'check', doneDrawing, { class: 'sg-tbtn sg-tbtn--primary', disabled: n < 2 }));
   }
 
   // ================================================================ panel
@@ -298,16 +417,19 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
   }
 
   function drawView() {
+    const n = ed.taps.length;
+    const now = n === 0 ? 0 : n === 1 ? 1 : 2;
+    const items = ed.kind === 'fix'
+      ? [['Toca la ', h('strong', null, 'línea gris'), ' donde el bus se desvía.'],
+        ['Toca las calles por donde pasa de verdad. La línea sigue las calles sola.'],
+        ['Toca ', h('strong', null, 'Listo'), '. Si no terminaste sobre la línea gris, la unimos por ti.']]
+      : [['Busca el lugar arriba o toca el mapa donde empieza la ruta.'],
+        ['Toca las calles por donde pasa. La línea sigue las calles sola.'],
+        ['Cuando llegues al final, toca ', h('strong', null, 'Listo'), '.']];
     return [
       header(ed.kind === 'new' ? 'Dibuja la ruta' : `Corrige la ruta ${ed.route.code}`),
-      h('ol', { class: 'sg-steps' },
-        ed.kind === 'fix'
-          ? [h('li', null, 'Toca la ', h('strong', null, 'línea gris'), ' donde el bus se desvía.'),
-            h('li', null, 'Toca por donde pasa de verdad. La línea sigue las calles sola.'),
-            h('li', null, 'Termina otra vez sobre la línea gris y toca ', h('strong', null, 'Listo'), '.')]
-          : [h('li', null, 'Toca donde empieza la ruta.'),
-            h('li', null, 'Sigue tocando por donde pasa. La línea sigue las calles sola.'),
-            h('li', null, 'Cuando llegues al final, toca ', h('strong', null, 'Listo'), '.')]),
+      h('ol', { class: 'sg-steps' }, items.map((parts, k) => h('li', { class: k < now ? 'is-done' : k === now ? 'is-now' : null, 'aria-current': k === now ? 'step' : null }, ...parts))),
+      h('p', { class: 'sg-help' }, 'Si la línea se va por otra calle, toca más puntos sobre la calle correcta.'),
       errorBox(),
       h('div', { class: 'sg-actions' },
         h('button', { type: 'button', class: 'btn btn--primary', onclick: doneDrawing, disabled: ed.taps.length < 2 }, icon('check', { size: 18 }), 'Listo')),
@@ -332,10 +454,10 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
       !gone && ed.result ? h('p', { class: 'note' }, icon('info', { size: 16 }), r ? 'En naranja, cómo quedaría la ruta. En gris, como está hoy.' : `Tu ruta mide ${fmtKm(lengthM(ed.result.coords))}.`) : null,
       nameIn ? h('div', { class: 'sg-field' }, h('label', { for: 'sgName' }, 'Número o nombre de la ruta'), nameIn) : null,
       h('div', { class: 'sg-field' },
-        h('label', { for: 'sgComment' }, gone ? '¿Qué pasó?' : 'Explícalo en una frase'), area,
+        h('label', { for: 'sgComment' }, gone ? '¿Qué pasó?' : 'Explícalo en una frase (opcional)'), area,
         h('p', { class: 'sg-help' }, 'Se muestra a quien revisa. No escribas datos personales.')),
       errorBox(),
-      h('div', { class: 'sg-actions' },
+      h('div', { class: 'sg-actions sg-actions--sticky' },
         h('button', { type: 'button', class: 'btn btn--primary', onclick: submit, disabled: ed.sending }, icon('check', { size: 18 }), ed.sending ? 'Enviando…' : 'Enviar'),
         gone ? null : h('button', { type: 'button', class: 'btn', onclick: () => go('draw') }, 'Volver a dibujar')),
     ];
@@ -371,9 +493,11 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
 
   // ================================================================ send
   async function submit() {
-    const comment = cleanText(ed.comment);
+    // the sentence is optional when there is a drawing (it says it all); the database still wants a few letters
+    const typed = cleanText(ed.comment);
+    const comment = typed || (ed.kind === 'fix' ? 'Recorrido corregido en el mapa.' : ed.kind === 'new' ? 'Ruta nueva dibujada en el mapa.' : '');
     if (ed.kind === 'new' && !cleanText(ed.name)) { ed.error = 'Escribe el número o el nombre de la ruta.'; renderPanel(); panel.querySelector('#sgName').focus(); return; }
-    if (comment.length < MIN_DESC) { ed.error = 'Escribe una frase corta para que entendamos el cambio.'; renderPanel(); panel.querySelector('#sgComment').focus(); return; }
+    if (ed.kind === 'gone' && typed.length < MIN_DESC) { ed.error = 'Escribe una frase corta para que entendamos el cambio.'; renderPanel(); panel.querySelector('#sgComment').focus(); return; }
     const r = ed.route;
     const res = ed.result || { coords: [] };
     const s = makeSuggestion({

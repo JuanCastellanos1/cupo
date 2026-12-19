@@ -19,13 +19,26 @@ export function createSheet({ sheet, handle, onChange }) {
     if (isDesktop()) {
       sheet.style.transform = '';
       document.documentElement.style.setProperty('--sheet-visible', '0px');
+      document.documentElement.style.setProperty('--sheet-hidden', '0px');
       return;
     }
     sheet.style.transform = `translateY(${Math.max(0, fullH() - vis)}px)`;
     document.documentElement.style.setProperty('--sheet-visible', `${Math.round(vis)}px`);
+    // part of the sheet below the screen edge: sticky footers inside it use this to stay in view
+    document.documentElement.style.setProperty('--sheet-hidden', `${Math.round(Math.max(0, fullH() - vis))}px`);
+  }
+
+  // while the sheet slides, taps would land on whatever is passing under the finger
+  let movingTimer = null;
+  function markMoving() {
+    if (isDesktop()) return;
+    sheet.classList.add('is-moving');
+    clearTimeout(movingTimer);
+    movingTimer = setTimeout(() => sheet.classList.remove('is-moving'), 380);
   }
 
   function setSnap(name, { silent = false } = {}) {
+    if (name !== snap) markMoving();
     snap = name;
     sheet.dataset.snap = name;
     handle.setAttribute('aria-expanded', String(name !== 'peek'));

@@ -1,7 +1,7 @@
 // Cupo: UI orchestration. Routing logic lives in router.js; map in mapview.js.
 import { buildNetwork, planTrips } from './router.js';
 import { h, icon, textOn, safeColor, fmtMin, fmtMeters, plural } from './dom.js';
-import { POPULAR, norm, routeMatches } from './places.js';
+import { POPULAR, norm, routeMatches, routeRank } from './places.js';
 import { reverseStreet } from './geocode.js';
 import { createCombobox } from './combobox.js';
 import { createMapView } from './mapview.js';
@@ -473,7 +473,8 @@ function renderMine() {
 
 function renderRouteList() {
   const q = norm(state.routeQuery);
-  const list = sortedRoutes().filter((r) => routeMatches(r, state.routeQuery));
+  const list = sortedRoutes().filter((r) => routeMatches(r, state.routeQuery))
+    .map((r, i) => [routeRank(r, state.routeQuery), i, r]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
   ui.routeList.replaceChildren(...list.map((r) => h('li', null,
     h('button', { type: 'button', class: 'route-item', 'data-route': r.id, onclick: () => openRoute(r.id) },
       routeChip(r.id),
@@ -510,6 +511,8 @@ function openRoute(id) {
           r.approx ? h('span', { class: 'tag tag--fast' }, 'Trazado aproximado') : null,
           h('span', { class: 'tag tag--soft' }, r.loop ? 'Circular' : 'Ida y regreso')))),
     h('p', { class: 'note' }, icon('info', { size: 16 }), 'Las flechas del mapa muestran el sentido del recorrido.'),
+    // a shortcut near the top: the full "Reportar un error" box is at the end of a long page
+    h('button', { type: 'button', class: 'sg-fixlink', onclick: () => suggest.startFix(r.id) }, icon('edit', { size: 16 }), '¿Está mal? Corrige esta ruta'),
     r.community ? h('p', { class: 'note note--warn' }, icon('info', { size: 16 }),
       h('span', null, `Recorrido corregido con una sugerencia de la comunidad (${r.community.date}).${r.community.comment ? ` «${r.community.comment}»` : ''}`)) : null,
     r.gone ? h('p', { class: 'note note--warn' }, icon('alert', { size: 16 }),

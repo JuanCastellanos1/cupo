@@ -18,6 +18,14 @@ export function routeMatches(r, query) {
     || compact(r.code).startsWith(compact(q));
 }
 
+/** Sort key for a search: 0 = the code is exactly the query, 1 = the code starts with it, 2 = anything else. */
+export function routeRank(r, query) {
+  const compact = (s) => norm(s).replace(/ /g, '');
+  const c = compact(r.code), q = compact(query);
+  if (!q) return 2;
+  return c === q ? 0 : c.startsWith(q) ? 1 : 2;
+}
+
 export const POPULAR = [
   { name: 'UIS', sub: 'Universidad Industrial de Santander', lat: 7.1409, lng: -73.1199, aliases: ['universidad industrial de santander', 'uis'] },
   { name: 'Cabecera', sub: 'Cabecera del Llano, Bucaramanga', lat: 7.1178, lng: -73.1086, aliases: ['cabecera del llano', 'parque san pio'] },

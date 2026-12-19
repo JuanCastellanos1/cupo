@@ -712,6 +712,10 @@ async function boot() {
   render();
   try {
     await loadData();
+    if (state.bounds) {
+      const m = 0.05;   // ~5 km beyond the network's own margin: room to look around, never an empty map
+      mapView.setLimits({ s: state.bounds.s - m, n: state.bounds.n + m, w: state.bounds.w - m, e: state.bounds.e + m });
+    }
     renderRouteList();
     renderMine();
     suggest.handleHash();

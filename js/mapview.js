@@ -15,6 +15,10 @@ export function createMapView({ el, onPick, onDragEnd, reduceMotion }) {
     maxZoom: 19,
     zoomControl: true,
     attributionControl: true,
+    // a fast flick used to throw the map kilometres away: cap the glide and let it stop sooner
+    inertiaMaxSpeed: 900,
+    inertiaDeceleration: 5000,
+    maxBoundsViscosity: 1.0,   // hard edge once limits are set (see setLimits)
   });
   const tiles = L.tileLayer(TILES, { maxZoom: 19, attribution: ATTRIB, keepBuffer: 4 }).addTo(map);
   // on slow connections the new streets take a moment: say so instead of showing a blurry, frozen-looking map
@@ -211,5 +215,10 @@ export function createMapView({ el, onPick, onDragEnd, reduceMotion }) {
     map.setView([pt.lat, pt.lng], Math.max(map.getZoom(), zoom), { animate: !reduceMotion });
   }
 
-  return { map, setPoint, drawTrip, drawWalk, drawRoute, clearOverlay, flyTo, fit, setIntercept, addArrows: (coords, color, layer, spacing = 140) => buildArrows(coords, color, spacing, layer), closePopup: () => map.closePopup() };
+  /** Keeps the map near the bus network so a drag can't land on an empty map. */
+  function setLimits(b) {
+    if (b) map.setMaxBounds([[b.s, b.w], [b.n, b.e]]);
+  }
+
+  return { map, setLimits, setPoint, drawTrip, drawWalk, drawRoute, clearOverlay, flyTo, fit, setIntercept, addArrows: (coords, color, layer, spacing = 140) => buildArrows(coords, color, spacing, layer), closePopup: () => map.closePopup() };
 }

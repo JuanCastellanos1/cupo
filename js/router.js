@@ -238,7 +238,9 @@ function buildOption(net, origin, oSnap, dest, dSnap, segs, now) {
   const legs = [];
   let walkMeters = 0, walkMin = 0, rideMin = 0, wait = 0;
   const pushWalk = (from, fs, to, ts) => {
-    const { meters: m, path } = walkBetween(net, from, fs, to, ts);
+    const { meters: m, path: p } = walkBetween(net, from, fs, to, ts);
+    // the street walk ends on the snapped points, which can differ from the leg points by float noise
+    const path = [[from.lat, from.lng], ...p.slice(1, -1), [to.lat, to.lng]];
     const min = m / WALK_M_PER_MIN;
     legs.push({ type: "walk", from: { lat: from.lat, lng: from.lng }, to: { lat: to.lat, lng: to.lng }, meters: Math.round(m), minutes: r1(min), path });
     walkMeters += m; walkMin += min;

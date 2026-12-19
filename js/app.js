@@ -55,7 +55,7 @@ const ptKey = (p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`;
 function insets() {
   const tb = document.querySelector('.sg-toolbar:not([hidden])');
   if (desktopMq.matches) return { t: tb ? tb.getBoundingClientRect().bottom + 16 : 24, r: 24, b: 24, l: 24 };
-  if (tb) return { t: tb.getBoundingClientRect().bottom + 12, r: 14, b: Math.min(sheet.visible(), window.innerHeight * 0.5) + 10, l: 14 };
+  if (tb) return { t: tb.getBoundingClientRect().bottom + 12, r: 14, b: document.body.classList.contains('sg-drawing') ? 16 : Math.min(sheet.visible(), window.innerHeight * 0.5) + 10, l: 14 };
   const top = $('searchCard').getBoundingClientRect().bottom + 10;
   return { t: top, r: 14, b: Math.min(sheet.visible(), window.innerHeight * 0.5) + 10, l: 14 };
 }
@@ -511,8 +511,8 @@ function openRoute(id) {
           r.approx ? h('span', { class: 'tag tag--fast' }, 'Trazado aproximado') : null,
           h('span', { class: 'tag tag--soft' }, r.loop ? 'Circular' : 'Ida y regreso')))),
     h('p', { class: 'note' }, icon('info', { size: 16 }), 'Las flechas del mapa muestran el sentido del recorrido.'),
-    // a shortcut near the top: the full "Reportar un error" box is at the end of a long page
-    h('button', { type: 'button', class: 'sg-fixlink', onclick: () => suggest.startFix(r.id) }, icon('edit', { size: 16 }), '¿Está mal? Corrige esta ruta'),
+    // the one way to report a problem with this route, near the top so it is seen without scrolling
+    h('button', { type: 'button', class: 'sg-fixlink', onclick: () => suggest.startFix(r.id) }, icon('edit', { size: 16 }), 'Reportar un error en esta ruta'),
     r.community ? h('p', { class: 'note note--warn' }, icon('info', { size: 16 }),
       h('span', null, `Recorrido corregido con una sugerencia de la comunidad (${r.community.date}).${r.community.comment ? ` «${r.community.comment}»` : ''}`)) : null,
     r.gone ? h('p', { class: 'note note--warn' }, icon('alert', { size: 16 }),
@@ -537,9 +537,7 @@ function openRoute(id) {
       row('Cartel de ida', r.signIda),
       row('Cartel de regreso', r.signRegreso),
       row('Recorrido', r.itinerary)),
-    h('div', { class: 'sg-cta' },
-      h('p', null, h('strong', null, '¿Algo está mal en esta ruta?'), ' Avísanos en tres toques.'),
-      h('button', { type: 'button', class: 'btn btn--dark', onclick: () => suggest.startFix(r.id) }, icon('edit', { size: 18 }), 'Reportar un error')));
+  );
   ui.routeDetail.replaceChildren(card);
   ui.routeDetail.hidden = false;
   $('routesIndex').hidden = true;

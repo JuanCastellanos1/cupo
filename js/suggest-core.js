@@ -391,3 +391,77 @@ export function spliceRoute(base, seg, loop = false, tolM = 200) {
   }
   return null;
 }
+
+// ---------------------------------------------------------------- template editor: the route itself is edited
+/**
+ * Vertex indices where the editor shows a draggable point: the first and last vertex, and one each
+ * time the line has run at least spacingM since the previous one.
+ */
+export function handleIndices(coords, spacingM) {
+  if (!coords || coords.length < 2) return [];
+  const out = [0];
+  let acc = 0;
+  for (let k = 1; k < coords.length - 1; k++) {
+    acc += hav(coords[k - 1], coords[k]);
+    if (acc >= spacingM) { out.push(k); acc = 0; }
+  }
+  out.push(coords.length - 1);
+  return out;
+}
+
+/** The handles around vertex k, not counting k itself: [previous, next] (the line ends at worst). */
+export function handleWindow(handles, k) {
+  let a = 0, b = handles.length ? handles[handles.length - 1] : 0;
+  for (const i of handles) {
+    if (i < k) a = i;
+    else if (i > k) { b = i; break; }
+  }
+  return [a, b];
+}
+
+/** coords with everything strictly between vertices i and j replaced by mid. */
+export function replaceBetween(coords, i, j, mid) {
+  const cp = (a) => a.map((p) => [p[0], p[1]]);
+  return [...cp(coords.slice(0, i + 1)), ...cp(mid), ...cp(coords.slice(j))];
+}
+
+/** Index of the vertex of coords nearest to p (meters, haversine). */
+export function nearestVertex(coords, p) {
+  let bi = -1, bd = Infinity;
+  (coords || []).forEach((q, k) => { const d = hav(p, q); if (d < bd) { bd = d; bi = k; } });
+  return { i: bi, d: bd };
+}
+
+/** True when two lines differ by more than a few meters anywhere (same vertex count and positions = unchanged). */
+export function linesDiffer(a, b) {
+  if (!a || !b || a.length !== b.length) return true;
+  return a.some((p, k) => hav(p, b[k]) > 1);
+}
+
+/** Adds points so no segment is longer than stepM (the editor needs points to drag on long straight stretches). */
+export function densify(coords, stepM) {
+  if (!coords || coords.length < 2) return (coords || []).map((p) => [p[0], p[1]]);
+  const r6 = (v) => Math.round(v * 1e6) / 1e6;
+  const out = [[coords[0][0], coords[0][1]]];
+  for (let k = 1; k < coords.length; k++) {
+    const a = coords[k - 1], b = coords[k];
+    const n = Math.floor(hav(a, b) / stepM);
+    for (let s = 1; s <= n; s++) {
+      const t = s / (n + 1);
+      out.push([r6(a[0] + t * (b[0] - a[0])), r6(a[1] + t * (b[1] - a[1]))]);
+    }
+    out.push([b[0], b[1]]);
+  }
+  return out;
+}
+
+/** Removes there-and-back spikes from a path (a bus line never goes down a street just to come back the same way). */
+export function removeSpurs(path, tolM = 8) {
+  const out = [];
+  for (const q of path || []) {
+    if (out.length >= 2 && hav(out[out.length - 2], q) < tolM) { out.pop(); continue; }
+    if (out.length && hav(out[out.length - 1], q) < 0.5) continue;
+    out.push([q[0], q[1]]);
+  }
+  return out;
+}

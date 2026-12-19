@@ -170,3 +170,42 @@ test('spliceRoute: a drawn stretch replaces the part between its ends, or extend
   // far from the route: nothing to merge
   assert.equal(spliceRoute(base, [[7.2, -73.0], [7.21, -73.0]]), null);
 });
+
+test('template editor helpers: handles, window, replace, nearest, differ', async () => {
+  const { handleIndices, handleWindow, replaceBetween, nearestVertex, linesDiffer } = await import('../js/suggest-core.js');
+  // a straight line north, a vertex every ~111 m
+  const line = Array.from({ length: 11 }, (_, k) => [7.10 + k * 0.001, -73.12]);
+  const hs = handleIndices(line, 300);
+  assert.equal(hs[0], 0);
+  assert.equal(hs[hs.length - 1], 10);
+  assert.ok(hs.length >= 4 && hs.length <= 5, `handles ${hs}`);
+  assert.deepEqual(handleWindow([0, 3, 6, 10], 3), [0, 6]);
+  assert.deepEqual(handleWindow([0, 3, 6, 10], 4), [3, 6]);
+  assert.deepEqual(handleWindow([0, 3, 6, 10], 0), [0, 3]);
+  assert.deepEqual(handleWindow([0, 3, 6, 10], 10), [6, 10]);
+  const out = replaceBetween(line, 3, 6, [[7.104, -73.119], [7.105, -73.118]]);
+  assert.equal(out.length, 4 + 2 + 5);
+  assert.deepEqual(out[4], [7.104, -73.119]);
+  assert.deepEqual(out[6], line[6]);
+  assert.equal(nearestVertex(line, [7.1051, -73.1201]).i, 5);
+  assert.equal(linesDiffer(line, line.map((p) => [...p])), false);
+  assert.equal(linesDiffer(line, out), true);
+  assert.equal(handleIndices([[7.1, -73.1]], 100).length, 0);
+});
+
+test('densify keeps the ends and leaves no segment longer than the step', async () => {
+  const { densify, hav } = await import('../js/suggest-core.js');
+  const line = [[7.10, -73.12], [7.11, -73.12], [7.1105, -73.12]];
+  const d = densify(line, 100);
+  assert.deepEqual(d[0], line[0]);
+  assert.deepEqual(d[d.length - 1], line[2]);
+  for (let k = 1; k < d.length; k++) assert.ok(hav(d[k - 1], d[k]) <= 100.5);
+  assert.ok(d.length > 10);
+});
+
+test('removeSpurs collapses a street travelled there and back', async () => {
+  const { removeSpurs } = await import('../js/suggest-core.js');
+  const A = [7.1, -73.12], B = [7.101, -73.12], X = [7.101, -73.121], Y = [7.101, -73.122], C = [7.102, -73.12];
+  assert.deepEqual(removeSpurs([A, B, X, Y, X, B, C]), [A, B, C]);
+  assert.deepEqual(removeSpurs([A, B, C]), [A, B, C]);
+});

@@ -540,3 +540,23 @@ textarea.sg-input { resize: vertical; line-height: 1.4; }
   border: 1.5px solid var(--line); border-radius: 999px; background: #fff; color: var(--green-900); font: 700 14px/1.2 var(--font-body); cursor: pointer;
 }
 .sg-fixlink:hover { background: var(--green-100); }
+.sg-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12.5px; color: var(--ink-2, #374151); padding: 0 4px; }
+.sg-legend[hidden] { display: none; }
+.sg-sw { display: inline-block; width: 18px; height: 6px; border-radius: 3px; vertical-align: middle; }
+.sg-sw--new { background: #C2410C; }
+.sg-sw--old { background: #4B5563; margin-left: 4px; }
+.sg-searchfield[hidden] { display: none; }
+/* below the toolbar, out of its flow: showing or hiding it never moves the buttons under a finger */
+.sg-msg { position: absolute; left: 8px; right: 8px; top: calc(100% + 6px); font-size: 13px; line-height: 1.3; color: #5A4100; background: var(--sun-100, #FEF3C7); border-radius: 10px; padding: 6px 10px; box-shadow: var(--shadow-1, 0 1px 4px rgba(0,0,0,.25)); pointer-events: none; }
+.sg-msg[hidden] { display: none; }
+.sg-center { width: auto !important; padding: 0 12px; gap: 6px; display: inline-flex; align-items: center; font: 700 14px/1 var(--font-body); color: var(--green-900); }
+@media (max-width: 899px) {
+  body.sg-drawing .sheet { display: none; }
+  body.sg-drawing .leaflet-bottom { bottom: 0; }
+}
+@media (max-height: 700px) {
+  .sg-toolbar { gap: 4px; padding: 6px; }
+  .sg-hint { font-size: 13px; }
+  .sg-legend { font-size: 11.5px; }
+  .sg-tbtn { min-height: 42px; font-size: 11px; }
+}

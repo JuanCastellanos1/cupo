@@ -9,7 +9,8 @@ import { h, icon, safeColor, textOn } from './dom.js';
 import { snap as walkSnap, route as walkRoute } from './walk.js';
 import {
   makeSuggestion, validateSuggestion, suggestionLink, suggestionFromHash,
-  lengthM, simplify, spliceRoute, LIMITS, MAX_POINTS, cleanText, hav,
+  lengthM, simplify, LIMITS, MAX_POINTS, cleanText, hav,
+  replaceBetween, nearestVertex, linesDiffer, densify, removeSpurs,
 } from './suggest-core.js';
 import { remoteEnabled, sendSuggestion } from './remote.js';
 import { createCombobox } from './combobox.js';
@@ -20,8 +21,10 @@ const BASE_COLOR = '#4B5563';
 const SNAP_M = 120;
 const MIN_DESC = 8;
 const LOOP_M = 150;
-const ANCHOR_M = 300;   // a fix starts on the grey line: a first tap this close snaps onto it
-const ON_LINE_M = 150;  // ...and ends on it: farther than this, the drawing is joined to the line along the streets
+const EDIT_ZOOM = 14;   // a fix edits the route itself: taps mark it from this zoom in (farther out they zoom in)
+const PULL_M = 800;     // a street tapped farther than this from the stretch is ignored
+const ON_LINE_PX = 14;  // half a finger: a tap this close to the line is on it
+const DENSE_M = 20;     // the route copy gets a point at least every this many meters, so a stretch can start anywhere
 const DRAW_ZOOM = 16;   // taps are imprecise when the whole city is on screen: zoom in on the first one
 const CITY = [7.1193, -73.1227];
 
@@ -48,10 +51,22 @@ function forgetSent(id) {
 
 export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, getWalk, getDataVersion, insets, desktopMq, panel, mapHost, onEnter, onExit }) {
   const map = mapView.map;
+  // what is said to screen readers is also shown, for a few seconds, under the step text while drawing
+  const speak = announce;
+  let msgTimer = 0;
+  announce = (m) => {
+    speak(m);
+    if (!tb || !ed || ed.step !== 'draw') return;
+    tb.msg.textContent = m;
+    tb.msg.hidden = false;
+    clearTimeout(msgTimer);
+    msgTimer = setTimeout(() => { if (tb) tb.msg.hidden = true; }, 4500);
+  };
   const layer = L.layerGroup();
   const baseLayer = L.layerGroup().addTo(layer);
   const drawLayer = L.layerGroup().addTo(layer);
   const arrowLayer = L.layerGroup().addTo(layer);
+  const handleLayer = L.layerGroup().addTo(layer);
   let ed = null;       // { step, kind, route, taps: [[lat,lng]], segs: [[pts]], comment, name, result, error, sending, sent }
   let tb = null;       // draw toolbar: { el, hint, row } (built once per drawing so the search box keeps its state)
   let mapCtl = null;   // 'Centrar' button over the map while drawing
@@ -68,6 +83,7 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
     mapView.clearOverlay();
     mapView.setIntercept(onMapTap);
     map.on('zoomend', drawArrows);
+    map.on('moveend', onMove);
     showMapControls(true);
     go(ed.step);
     fit();
@@ -77,9 +93,11 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
     if (!ed) return;
     mapView.setIntercept(null);
     map.off('zoomend', drawArrows);
+    map.off('moveend', onMove);
     showMapControls(false);
+    document.body.classList.remove('sg-drawing');
     layer.remove();
-    [baseLayer, drawLayer, arrowLayer].forEach((l) => l.clearLayers());
+    [baseLayer, drawLayer, arrowLayer, handleLayer].forEach((l) => l.clearLayers());
     if (tb) { tb.el.remove(); tb = null; }
     const wasReview = ed.step === 'review';
     ed = null;
@@ -90,7 +108,7 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
   }
 
   function cancel() {
-    if (ed && ed.step === 'draw' && ed.taps.length > 1 && !window.confirm('¿Salir sin enviar? Se borra lo que dibujaste.')) return;
+    if (ed && ed.step === 'draw' && (ed.taps.length > 1 || (ed.kind === 'fix' && edited())) && !window.confirm('¿Salir sin enviar? Se borra lo que dibujaste.')) return;
     close();
     announce('Saliste sin enviar nada.');
   }
@@ -98,15 +116,21 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
   function go(step) {
     ed.step = step;
     ed.error = '';
+    // drawing on a phone: the map gets the whole screen (the toolbar has Salir and Listo)
+    document.body.classList.toggle('sg-drawing', step === 'draw');
     if (step === 'describe') ed.result = buildResult();
+    if (ed.kind === 'fix') ed.near = map.getZoom() >= EDIT_ZOOM;
     drawAll();
+    drawMarks();
     renderToolbar();
     renderPanel();
     // drawing: small sheet, big map. The new-route form takes the whole sheet; a fix keeps the map preview in view.
     // In both, "Enviar" is pinned to the bottom of the sheet (.sg-actions is sticky).
     if (!desktopMq.matches) sheet.setSnap(step === 'draw' ? 'peek' : step === 'describe' && ed.kind === 'new' ? 'full' : 'half', { silent: true });
     // the toolbar and the smaller sheet change the free map area: frame the route again so it is not under them
-    if (step === 'draw' && ed.route && !ed.taps.length) requestAnimationFrame(fit);
+    if (step === 'draw' && ed.route && !edited()) requestAnimationFrame(fit);
+    // the form: show what changed, old (grey) and new (orange) side by side
+    if (step === 'describe' && edited()) requestAnimationFrame(() => mapView.fit(changedPart(), insets()));
   }
 
   // ================================================================ zoom + "Centrar" while the editor is open
@@ -116,7 +140,7 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
     if (on && !mapCtl) {
       const Ctl = L.Control.extend({
         onAdd: () => {
-          const b = h('button', { type: 'button', class: 'sg-center', title: 'Centrar', 'aria-label': 'Centrar el mapa en la ruta' }, icon('locate', { size: 20 }));
+          const b = h('button', { type: 'button', class: 'sg-center', title: 'Ver la ruta completa' }, icon('expand', { size: 18 }), h('span', null, 'Ver ruta'));
           L.DomEvent.disableClickPropagation(b);
           b.addEventListener('click', recenter);
           return b;
@@ -187,9 +211,8 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
 
   const drawn = () => (ed.taps.length ? [ed.taps[0], ...ed.segs.flat()] : []);
 
-  /** Nearest point of the current route's line to p: { p: [lat,lng], d: meters }. */
-  function nearestOnRoute(p) {
-    const c = ed.route ? ed.route.coords : [];
+  /** Nearest point of a line to p: { p: [lat,lng], d: meters }. */
+  function nearestOnLine(p, c) {
     const ky = 110574, kx = 111320 * Math.cos(p[0] * Math.PI / 180);
     let best = { p: null, d: Infinity };
     for (let k = 0; k + 1 < c.length; k++) {
@@ -206,14 +229,9 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
   function onMapTap(ll) {
     if (!ed || ed.step !== 'draw') return;
     const p = [round6(ll.lat), round6(ll.lng)];
+    if (ed.kind === 'fix') { editTap(p); return; }
     if (!ed.taps.length) {
-      if (ed.kind === 'fix') {
-        const n = nearestOnRoute(p);
-        if (n.d > ANCHOR_M) { announce('Toca sobre la línea gris, o muy cerca, donde el bus se desvía.'); flashHint(); return; }
-        ed.taps.push(n.p);
-      } else {
-        ed.taps.push(snapPt(p));
-      }
+      ed.taps.push(snapPt(p));
       if (map.getZoom() < DRAW_ZOOM) map.setView(ed.taps[0], DRAW_ZOOM);
     } else {
       if (drawn().length >= MAX_POINTS) { announce('El recorrido ya es muy largo.'); return; }
@@ -227,7 +245,158 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
     announce(ed.taps.length === 1 ? 'Listo el punto A. Ahora toca por donde pasa el bus.' : `Tramo añadido. Llevas ${fmtKm(lengthM(drawn()))}.`);
   }
 
+  // ================================================================ fixing: the route is the template; a stretch of it is redrawn
+  // Taps only: mark on the orange line where the wrong stretch starts (A) and ends (B), then tap the street(s)
+  // the bus really takes. The stretch A..B is redrawn along the streets through those taps. Repeat for another stretch.
+  const edited = () => !!(ed && ed.kind === 'fix' && ed.edit && ed.base && linesDiffer(ed.edit, ed.base));
+  const editing = () => !!(ed && ed.kind === 'fix' && ed.step === 'draw' && ed.edit);
+  const copyLine = (c) => c.map((q) => [q[0], q[1]]);
+  const freshSel = () => ({ a: null, b: null, first: null, via: [], from: null });   // first: the vertex tapped first (labelled A)   // from: the line before this stretch was redrawn
+
+  /** Meters per screen pixel at the current zoom. */
+  function mpp() {
+    return 156543.03 * Math.cos(map.getCenter().lat * Math.PI / 180) / Math.pow(2, map.getZoom());
+  }
+
+  /** Vertex of line c the tap p is on (within a finger's width), or -1. near: prefer vertices close to this index. */
+  function vertexAt(c, p, near = null) {
+    const tol = Math.max(25, ON_LINE_PX * 2 * mpp());
+    let best = -1, bestKey = Infinity;
+    c.forEach((q, k) => {
+      const d = hav(p, q);
+      if (d > tol) return;
+      // a street run both ways has two vertices under the finger: take the one nearest along the line to A
+      const key = near == null ? d : Math.abs(k - near) + d / 1000;
+      if (key < bestKey) { bestKey = key; best = k; }
+    });
+    if (best < 0) {
+      const n = nearestOnLine(p, c);
+      if (n.p && n.d <= tol) best = nearestVertex(c, n.p).i;
+    }
+    return best;
+  }
+
+  function snapshot() {
+    return { edit: ed.edit, sel: { ...ed.sel, via: [...ed.sel.via] } };
+  }
+
+  /** The stretch a..b of sel.from redrawn along the streets through sel.via. */
+  function redraw() {
+    const s = ed.sel;
+    const c = s.from;
+    const stops = [c[s.a], ...s.via, c[s.b]];
+    const path = [c[s.a]];
+    for (let k = 1; k < stops.length; k++) path.push(...streetPath(path[path.length - 1], stops[k]));
+    const mid = removeSpurs(path).slice(1);
+    if (mid.length && hav(mid[mid.length - 1], c[s.b]) < 3) mid.pop();
+    return replaceBetween(c, s.a, s.b, mid);
+  }
+
+  function editTap(p) {
+    if (map.getZoom() < EDIT_ZOOM) {
+      map.setView(p, DRAW_ZOOM);
+      announce('Acercamos el mapa. Ahora toca en la línea naranja dónde empieza el tramo que está mal.');
+      return;
+    }
+    const s = ed.sel;
+    if (s.a == null || s.b == null) {
+      const line = s.from || ed.edit;
+      const k = vertexAt(line, p, s.a);
+      if (k < 0) { announce('Toca justo sobre la línea naranja.'); flashHint(); return; }
+      ed.hist.push(snapshot());
+      if (s.a == null) {
+        ed.sel = { ...freshSel(), a: k, first: k, from: ed.edit };
+        announce('Marcamos dónde empieza. Ahora toca en la línea naranja dónde termina el tramo malo.');
+      } else {
+        if (Math.abs(k - s.a) < 2) { ed.hist.pop(); announce('Toca un poco más lejos, donde termina el tramo malo.'); flashHint(); return; }
+        ed.sel = { ...s, a: Math.min(s.a, k), b: Math.max(s.a, k) };
+        announce('Listo el tramo. Ahora toca la calle por donde pasa el bus de verdad.');
+      }
+      refreshEdit();
+      return;
+    }
+    // a street the bus really takes
+    if (nearestOnLine(p, s.from).d > PULL_M) { announce('Ese lugar está lejos del tramo. Toca una calle cerca.'); flashHint(); return; }
+    const sel = { ...s, via: [...s.via, snapPt(p)] };
+    const prev = ed.sel;
+    ed.sel = sel;
+    const next = redraw();
+    if (next.length > MAX_POINTS) { ed.sel = prev; announce('La ruta quedó con demasiados puntos. Deshaz algún cambio.'); return; }
+    ed.hist.push({ edit: ed.edit, sel: { ...prev, via: [...prev.via] } });
+    ed.edit = next;
+    refreshEdit();
+    announce(`El tramo ahora pasa por ahí. La ruta mide ${fmtKm(lengthM(next))}. Si quedó bien, toca Listo.`);
+  }
+
+  /** Starts marking another wrong stretch (keeps what was already fixed). */
+  function anotherStretch() {
+    ed.hist.push(snapshot());
+    ed.sel = freshSel();
+    refreshEdit();
+    announce('Toca en la línea naranja dónde empieza el otro tramo.');
+  }
+
+  /** Points of the stretch that differs between the route and the edited copy (both versions). */
+  function changedPart() {
+    const a = ed.base, b = ed.edit;
+    let i = 0;
+    while (i < a.length && i < b.length && hav(a[i], b[i]) < 1) i++;
+    let j = 0;
+    while (j < a.length - i && j < b.length - i && hav(a[a.length - 1 - j], b[b.length - 1 - j]) < 1) j++;
+    const from = Math.max(0, i - 2);
+    return [...a.slice(from, a.length - j + 2), ...b.slice(from, b.length - j + 2)];
+  }
+
+  function refreshEdit() {
+    drawAll(); drawMarks(); renderToolbar(); renderPanel();
+  }
+
+  function onMove() {
+    if (!editing()) return;
+    const near = map.getZoom() >= EDIT_ZOOM;
+    if (near !== ed.near) { ed.near = near; renderToolbar(); renderPanel(); }
+  }
+
+  /** A and B on the line, the stretch between them highlighted, and the streets tapped. */
+  function drawMarks() {
+    handleLayer.clearLayers();
+    if (!editing()) return;
+    const s = ed.sel;
+    const line = s.from || ed.edit;
+    const dot = (q, cls, label) => L.marker(q, { interactive: false, keyboard: false, zIndexOffset: 700,
+      icon: L.divIcon({ className: 'mk-wrap', html: `<span class="sg-v ${cls}">${label}</span>`, iconSize: [26, 26], iconAnchor: [13, 13] }) }).addTo(handleLayer);
+    if (s.a != null && s.b != null && !s.via.length) {
+      // the stretch that will be redrawn, in yellow until a street is tapped
+      L.polyline(line.slice(s.a, s.b + 1), { color: '#FACC15', weight: 10, opacity: 0.9, lineCap: 'round', interactive: false }).addTo(handleLayer);
+    }
+    s.via.forEach((q) => L.circleMarker(q, { radius: 6, color: '#fff', weight: 2, fillColor: DRAW_COLOR, fillOpacity: 1, interactive: false }).addTo(handleLayer));
+    // A is where the person tapped first, B the second tap (the stretch itself runs in the route's direction)
+    const first = s.first != null ? s.first : s.a;
+    if (s.a != null) dot(line[first], 'sg-v--start', 'A');
+    if (s.b != null) dot(line[first === s.a ? s.b : s.a], 'sg-v--end', 'B');
+  }
+
+  function undoEdit() {
+    if (!ed.hist.length) return;
+    const st = ed.hist.pop();
+    ed.edit = st.edit;
+    ed.sel = st.sel;
+    refreshEdit();
+    announce('Último paso deshecho.');
+  }
+
+  function resetEdit() {
+    if (!edited() && ed.sel.a == null) return;
+    if (edited() && !window.confirm('¿Borrar todos tus cambios y volver a la ruta como está hoy?')) return;
+    ed.hist.push(snapshot());
+    ed.edit = copyLine(ed.base);
+    ed.sel = freshSel();
+    refreshEdit();
+    announce('La ruta volvió a como está hoy.');
+  }
+
   function undoTap() {
+    if (ed.kind === 'fix') { undoEdit(); return; }
     if (!ed.taps.length) return;
     ed.taps.pop();
     if (ed.segs.length) ed.segs.pop();
@@ -244,31 +413,18 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
   /** What would be sent: the full new line (fix: drawn stretch merged into the route). */
   function buildResult() {
     if (ed.kind === 'gone') return { coords: [], mode: 'gone' };
+    if (ed.kind === 'fix') return { coords: copyLine(ed.edit), mode: 'replace', loop: !!ed.route.loop };
     const line = drawn();
-    if (ed.kind === 'new') return { coords: line, mode: 'new', loop: line.length > 2 && hav(line[0], line[line.length - 1]) < LOOP_M };
-    const sp = spliceRoute(ed.route.coords, line, !!ed.route.loop);
-    return sp ? { ...sp, loop: !!ed.route.loop } : null;
+    return { coords: line, mode: 'new', loop: line.length > 2 && hav(line[0], line[line.length - 1]) < LOOP_M };
   }
 
   function doneDrawing() {
-    if (drawn().length < 2) { announce('Toca al menos dos puntos en el mapa.'); return; }
     if (ed.kind === 'fix') {
-      // the drawing has to come back to the grey line: if it stopped short, finish it along the streets
-      const last = ed.taps[ed.taps.length - 1];
-      const n = nearestOnRoute(last);
-      if (n.p && n.d > ON_LINE_M) {
-        const seg = streetPath(last, n.p);
-        ed.taps.push(seg[seg.length - 1]);
-        ed.segs.push(seg);
-        announce('Uní el final de tu dibujo con la línea gris por la calle más cercana.');
-      }
-    }
-    if (ed.kind === 'fix' && !buildResult()) {
-      ed.error = 'No supimos dónde se une tu dibujo con la ruta. Toca "Borrar" y empieza sobre la línea gris.';
-      renderPanel();
-      announce(ed.error);
+      if (!edited()) { announce('Primero corrige el tramo: marca dónde empieza y dónde termina en la línea naranja, y toca la calle correcta.'); flashHint(); return; }
+      go('describe');
       return;
     }
+    if (drawn().length < 2) { announce('Toca al menos dos puntos en el mapa.'); return; }
     go('describe');
   }
 
@@ -282,14 +438,14 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
       L.polyline(base, { color: BASE_COLOR, weight: 7, opacity: 0.75, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(baseLayer);
     }
     let line = [];
-    if (ed.step === 'draw') line = drawn();
+    if (ed.step === 'draw') line = ed.kind === 'fix' ? ed.edit || [] : drawn();
     else if (ed.step === 'describe' || ed.step === 'done') line = ed.result ? ed.result.coords : [];
     else if (ed.step === 'review' && ed.review) line = ed.review.coords || [];
     if (line.length > 1) {
       L.polyline(line, { color: '#fff', weight: 9, opacity: 0.95, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(drawLayer);
       L.polyline(line, { color: DRAW_COLOR, weight: 5, opacity: 0.95, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(drawLayer);
     }
-    if (ed.step === 'draw' && ed.taps.length) {
+    if (ed.step === 'draw' && ed.kind !== 'fix' && ed.taps.length) {
       const dot = (p, cls, label) => L.marker(p, { interactive: false, keyboard: false, icon: L.divIcon({ className: 'mk-wrap', html: `<span class="sg-v ${cls}">${label}</span>`, iconSize: [26, 26], iconAnchor: [13, 13] }) }).addTo(drawLayer);
       dot(ed.taps[0], 'sg-v--start', 'A');
       if (ed.taps.length > 1) dot(ed.taps[ed.taps.length - 1], 'sg-v--end', 'B');
@@ -299,7 +455,7 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
 
   function drawArrows(line) {
     arrowLayer.clearLayers();
-    const pts = Array.isArray(line) ? line : (ed && ed.step === 'draw' ? drawn() : ed && ed.result ? ed.result.coords : []);
+    const pts = Array.isArray(line) ? line : (ed && ed.step === 'draw' ? (ed.kind === 'fix' ? ed.edit : drawn()) : ed && ed.result ? ed.result.coords : []);
     if (pts && pts.length > 1) mapView.addArrows(pts, DRAW_COLOR, arrowLayer, 150);
   }
 
@@ -312,9 +468,13 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
   function hintText() {
     const n = ed.taps.length;
     if (ed.kind === 'fix') {
-      if (n === 0) return '1. Toca la línea gris donde el bus se desvía.';
-      if (n === 1) return '2. Toca las calles por donde pasa de verdad. Nosotros unimos los puntos.';
-      return '3. Toca Listo cuando termines: lo unimos con la línea gris.';
+      const sl = ed.sel;
+      if (sl.a == null && edited()) return '¿Quedó bien? Toca Listo. O toca la línea para corregir otro tramo.';
+      if (sl.a == null && map.getZoom() < EDIT_ZOOM) return '1. Toca el tramo que está mal para acercarte.';
+      if (sl.a == null) return '2. Toca en la línea naranja dónde EMPIEZA el tramo malo.';
+      if (sl.b == null) return '3. Toca en la línea naranja dónde TERMINA el tramo malo.';
+      if (!sl.via.length) return '4. Toca la calle por donde pasa el bus de verdad.';
+      return '5. ¿Quedó bien? Toca Listo. Si falta, toca más calles.';
     }
     if (n === 0) return '1. Busca el lugar donde empieza la ruta, o tócalo en el mapa.';
     if (n === 1) return '2. Toca o busca el siguiente lugar. Unimos los puntos por las calles.';
@@ -342,24 +502,29 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
         map.setView([pt.lat, pt.lng], 17);
         input.blur();
         input.value = '';
-        // a chosen place is a point of the drawing, like a tap (except the first point of a fix, which must sit on the grey line)
-        if (ed && ed.step === 'draw' && (ed.kind === 'new' || ed.taps.length)) {
+        // a new route: a chosen place is a point of the drawing, like a tap. A fix: it only takes the map there
+        if (ed && ed.step === 'draw' && ed.kind === 'new') {
           onMapTap({ lat: pt.lat, lng: pt.lng });
           announce(`Marcamos ${pt.label} en tu dibujo.`);
         } else {
-          announce(`El mapa está en ${pt.label}. Toca la línea gris donde el bus se desvía.`);
+          announce(`El mapa está en ${pt.label}. Arrastra un punto blanco de la ruta, o toca la calle correcta.`);
         }
       },
     });
     const hint = h('p', { class: 'sg-hint', 'aria-live': 'polite' });
+    const msg = h('p', { class: 'sg-msg', hidden: true });
     const row = h('div', { class: 'sg-row' });
+    let search;
+    const legend = h('p', { class: 'sg-legend' },
+      h('span', { class: 'sg-sw sg-sw--new', 'aria-hidden': 'true' }), 'Naranja: la ruta que estás corrigiendo',
+      h('span', { class: 'sg-sw sg-sw--old', 'aria-hidden': 'true' }), 'Gris: como está hoy');
     const el = h('div', { class: 'sg-toolbar', role: 'toolbar', 'aria-label': 'Dibujar en el mapa' },
-      hint,
-      h('div', { class: 'sg-searchfield' }, h('label', { class: 'sr-only', for: 'sgSearch' }, 'Buscar un lugar en el mapa'),
+      hint, msg, legend,
+      search = h('div', { class: 'sg-searchfield' }, h('label', { class: 'sr-only', for: 'sgSearch' }, 'Buscar un lugar en el mapa'),
         icon('search', { size: 18, cls: 'sg-search-ic' }), input, list),
       row);
     mapHost.appendChild(el);
-    return { el, hint, row };
+    return { el, hint, row, legend, search, msg };
   }
 
   function renderToolbar() {
@@ -367,10 +532,24 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
     if (!tb) tb = buildToolbar();
     const n = ed.taps.length;
     tb.hint.textContent = hintText();
+    tb.legend.hidden = ed.kind !== 'fix';
+    // marking a stretch needs map, not search: the box goes away once A is marked
+    // a fix is done on the route itself, which is already on screen ("Ver ruta"): no place search
+    tb.search.hidden = ed.kind === 'fix';
     const btn = (label, ic, onclick, extra = {}) => h('button', { type: 'button', class: 'sg-tbtn', onclick, ...extra }, icon(ic, { size: 18 }), h('span', null, label));
+    if (ed.kind === 'fix') {
+      const ch = edited();
+      tb.row.replaceChildren(
+        btn('Deshacer', 'undo', undoEdit, { disabled: !ed.hist.length }),
+        btn('Borrar cambios', 'trash', resetEdit, { disabled: !ch && ed.sel.a == null }),
+        btn('Salir', 'close', cancel),
+        btn('Listo', 'check', doneDrawing, { class: 'sg-tbtn sg-tbtn--primary', disabled: !ch }));
+      return;
+    }
     tb.row.replaceChildren(
       btn('Deshacer', 'undo', undoTap, { disabled: !n }),
       btn('Borrar todo', 'trash', clearDrawing, { disabled: !n }),
+      btn('Salir', 'close', cancel),
       btn('Listo', 'check', doneDrawing, { class: 'sg-tbtn sg-tbtn--primary', disabled: n < 2 }));
   }
 
@@ -379,6 +558,7 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
     if (!ed) return '';
     if (ed.step === 'review') return 'Sugerencia recibida';
     if (ed.step === 'done') return '¡Gracias!';
+    if (ed.step === 'draw' && ed.kind === 'fix') return edited() ? `Corrigiendo · ${fmtKm(lengthM(ed.edit))}` : `Corrige la ruta ${ed.route.code}`;
     if (ed.step === 'draw') return ed.taps.length > 1 ? `Dibujando · ${fmtKm(lengthM(drawn()))}` : 'Toca el mapa';
     return ed.route ? `Ruta ${ed.route.code}` : 'Ruta nueva';
   }
@@ -409,8 +589,9 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
     return [
       header(`¿Qué pasa con la ruta ${ed.route.code}?`),
       h('div', { class: 'sg-choices' },
-        choice('El recorrido está mal', 'Dibuja en el mapa por dónde pasa de verdad.', 'edit', () => {
-          ed.kind = 'fix'; go('draw'); announce('Toca la línea gris donde el bus empieza a ir por otro lado.');
+        choice('El recorrido está mal', 'Mueve la ruta en el mapa a las calles por donde pasa.', 'edit', () => {
+          ed.kind = 'fix'; ed.base = densify(ed.route.coords, DENSE_M); ed.edit = copyLine(ed.base); ed.hist = []; ed.sel = freshSel();
+          go('draw'); announce('La ruta está en naranja. Toca el tramo que está mal para acercarte.');
         }),
         choice('Ya no pasa o no existe', 'Solo cuéntanos qué pasó.', 'alert', () => { ed.kind = 'gone'; go('describe'); })),
     ];
@@ -418,21 +599,29 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
 
   function drawView() {
     const n = ed.taps.length;
-    const now = n === 0 ? 0 : n === 1 ? 1 : 2;
-    const items = ed.kind === 'fix'
-      ? [['Toca la ', h('strong', null, 'línea gris'), ' donde el bus se desvía.'],
-        ['Toca las calles por donde pasa de verdad. La línea sigue las calles sola.'],
-        ['Toca ', h('strong', null, 'Listo'), '. Si no terminaste sobre la línea gris, la unimos por ti.']]
+    const fix = ed.kind === 'fix';
+    const sl = ed.sel || {};
+    const now = fix
+      ? (sl.via && sl.via.length ? 3 : sl.b != null ? 2 : sl.a != null || map.getZoom() >= EDIT_ZOOM ? 1 : edited() ? 3 : 0)
+      : n === 0 ? 0 : n === 1 ? 1 : 2;
+    const items = fix
+      ? [['Toca en el mapa el tramo que está mal para acercarte.'],
+        ['En la línea naranja, toca dónde ', h('strong', null, 'empieza'), ' y dónde ', h('strong', null, 'termina'), ' el tramo malo.'],
+        ['Toca la calle por donde pasa de verdad. El tramo se redibuja solo por las calles.'],
+        ['Cuando quede bien, toca ', h('strong', null, 'Listo'), '.']]
       : [['Busca el lugar arriba o toca el mapa donde empieza la ruta.'],
         ['Toca las calles por donde pasa. La línea sigue las calles sola.'],
         ['Cuando llegues al final, toca ', h('strong', null, 'Listo'), '.']];
     return [
-      header(ed.kind === 'new' ? 'Dibuja la ruta' : `Corrige la ruta ${ed.route.code}`),
+      header(fix ? `Corrige la ruta ${ed.route.code}` : 'Dibuja la ruta'),
       h('ol', { class: 'sg-steps' }, items.map((parts, k) => h('li', { class: k < now ? 'is-done' : k === now ? 'is-now' : null, 'aria-current': k === now ? 'step' : null }, ...parts))),
-      h('p', { class: 'sg-help' }, 'Si la línea se va por otra calle, toca más puntos sobre la calle correcta.'),
+      h('p', { class: 'sg-help' }, fix
+        ? 'Naranja: la ruta que estás corrigiendo. Gris: como está hoy. Si la línea se va por otra calle, toca más calles del camino correcto.'
+        : 'Si la línea se va por otra calle, toca más puntos sobre la calle correcta.'),
       errorBox(),
       h('div', { class: 'sg-actions' },
-        h('button', { type: 'button', class: 'btn btn--primary', onclick: doneDrawing, disabled: ed.taps.length < 2 }, icon('check', { size: 18 }), 'Listo')),
+        h('button', { type: 'button', class: 'btn btn--primary', onclick: doneDrawing, disabled: fix ? !edited() : ed.taps.length < 2 }, icon('check', { size: 18 }), 'Listo'),
+        fix && sl.via && sl.via.length ? h('button', { type: 'button', class: 'btn', onclick: anotherStretch }, 'Marcar otro tramo malo') : null),
     ];
   }
 
@@ -459,7 +648,7 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
       errorBox(),
       h('div', { class: 'sg-actions sg-actions--sticky' },
         h('button', { type: 'button', class: 'btn btn--primary', onclick: submit, disabled: ed.sending }, icon('check', { size: 18 }), ed.sending ? 'Enviando…' : 'Enviar'),
-        gone ? null : h('button', { type: 'button', class: 'btn', onclick: () => go('draw') }, 'Volver a dibujar')),
+        gone ? null : h('button', { type: 'button', class: 'btn', onclick: () => go('draw') }, ed.kind === 'fix' ? 'Seguir corrigiendo' : 'Volver a dibujar')),
     ];
   }
 

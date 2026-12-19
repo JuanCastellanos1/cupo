@@ -282,16 +282,24 @@ def main():
                 "extNote": ext["note"], "sourceDate": mspec["sourceDate"],
             })
     assert len(routes) == 45
-    for r in mspec["routes"]:  # whole AMB routes redrawn from their stops
+    for r in mspec["routes"]:  # AMB routes redrawn (whole, or only some stretches) from their stops
         if not r.get("replaces"):
             continue
         amb = next(x for x in routes if x["id"] == r["id"])
         pts = mtraces["routes"][r["id"]]
         simp = simplify(pts, TOL_M)
+        km = sum(hav(pts[k], pts[k + 1]) for k in range(len(pts) - 1)) / 1000
+        if r.get("splice"):  # official drawing kept: official length plus what the new stretches add
+            old = amb["coords"]
+            km_old = sum(hav(old[k], old[k + 1]) for k in range(len(old) - 1)) / 1000
+            length = round(amb["lengthKm"] + km - km_old) if amb["lengthKm"] else round(km)
+        else:
+            length = round(km)
         amb.update({
             "name": r["name"], "itinerary": r["itinerary"],
-            "lengthKm": round(sum(hav(pts[k], pts[k + 1]) for k in range(len(pts) - 1)) / 1000),
-            "loop": hav(pts[0], pts[-1]) < 150, "approx": True, "sourceName": "Paradas", "sourceDate": mspec["sourceDate"],
+            "lengthKm": length,
+            "loop": hav(pts[0], pts[-1]) < 150, "approx": True,
+            "sourceName": "Ajuste" if r.get("splice") else "Paradas", "sourceDate": mspec["sourceDate"],
             "coords": [[round(a, 5), round(b, 5)] for a, b in simp],
         })
     routes += sitme_routes()

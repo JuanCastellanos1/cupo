@@ -519,6 +519,8 @@ function openRoute(id) {
         ? 'Esta ruta la dibujó un usuario de Cupo y todavía no está confirmada por el operador. '
         : r.sourceName === 'Paradas'
         ? 'Esta ruta no tiene mapa oficial publicado: la dibujamos por las calles de sus paradas, así que puede variar en algunas cuadras. '
+        : r.sourceName === 'Ajuste'
+        ? 'Partimos del mapa oficial del AMB y ajustamos algunos tramos a las calles por donde pasan sus paradas, así que puede variar en algunas cuadras. '
         : 'El SITME no publica el mapa de esta ruta: la dibujamos por las calles de su recorrido oficial, así que puede variar en algunas cuadras. ',
         r.source ? h('a', { href: r.source, target: '_blank', rel: 'noopener noreferrer' }, `Fuente (${r.sourceDate || 'ver'})`) : null)) : null,
     r.extNote ? h('p', { class: 'note note--warn' }, icon('info', { size: 16 }),

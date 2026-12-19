@@ -242,6 +242,30 @@ test("extra routes traced from stops: new lines exist, are marked approximate an
   assert.ok(byId.get("17").extNote && !byId.get("17").source);
   assert.ok(closeTo(byId.get("36"), 7.05945, -73.1043, 80) && closeTo(byId.get("36"), 7.0938, -73.10685, 120), "36 reaches Terrarium (Kr 14) and passes Diamante (Kr 32 - Cl 102)");
   assert.ok(byId.get("36").approx && byId.get("36").sourceName === "Paradas", "36 is redrawn from its stops");
+  // AMB drawings kept, with stretches adjusted to the stops
+  for (const id of ["11", "17", "27", "28", "28A", "41", "50", "51"]) {
+    const r = byId.get(id);
+    assert.ok(r.approx && r.sourceName === "Ajuste" && r.lengthKm > 0 && /AJUSTE SEGÚN PARADAS/.test(r.itinerary), id + " is marked as adjusted");
+  }
+  const kx = 111320 * Math.cos((7.1 * Math.PI) / 180), ky = 110574;
+  const onRoute = (r, lat, lng, m) => r.coords.some(([a1, b1], i) => {
+    const next = r.coords[i + 1];
+    if (!next) return false;
+    const [ax, ay, bx, by, px, py] = [b1 * kx, a1 * ky, next[1] * kx, next[0] * ky, lng * kx, lat * ky];
+    const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+    const t = l2 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2)) : 0;
+    return Math.hypot(ax + t * dx - px, ay + t * dy - py) <= m;
+  });
+  const stops = [
+    ["51", 7.11535, -73.13084, "Kr 9 - Cl 41"], ["51", 7.11363, -73.12709, "Cementerio Central (Cl 45 - Kr 13)"],
+    ["50", 7.1367, -73.12259, "Parque Estación UIS"], ["28A", 7.13716, -73.12881, "Universidad Santo Tomás"],
+    ["28", 7.11273, -73.13599, "La Joya (Cl 39 - Kr 2)"], ["27", 7.11826, -73.13502, "23 de Junio (Cl 32 - Kr 4)"],
+    ["41", 7.12119, -73.13754, "La Feria (Cl 27 - Kr 2)"], ["P14", 7.11885, -73.1115, "Kr 33 - Cl 45"],
+    ["P3", 7.13716, -73.12881, "Universidad Santo Tomás"], ["P8", 7.13716, -73.12881, "Universidad Santo Tomás"],
+    ["P10", 7.13716, -73.12881, "Universidad Santo Tomás"], ["P16N", 7.11885, -73.1115, "Kr 33 - Cl 45"],
+    ["P19", 7.15808, -73.1372, "Hamacas (Kr 11 - Cl 29 N)"],
+  ];
+  for (const [id, lat, lng, what] of stops) assert.ok(onRoute(byId.get(id), lat, lng, 30), `${id} passes ${what}`);
   // F1 links Floridablanca and Girón in one bus
   const res = planTrips(net, { lat: 7.0655, lng: -73.0778 }, { lat: 7.0636, lng: -73.1677 }, ALL);
   assert.ok(res.options.some((x) => x.buses === 1 && x.legs.some((l) => l.routeId === "F1" || l.routeId === "F2")), "Floridablanca -> Metro Girón in 1 bus on Flotax");

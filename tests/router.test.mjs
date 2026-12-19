@@ -243,7 +243,7 @@ test("extra routes traced from stops: new lines exist, are marked approximate an
   assert.ok(closeTo(byId.get("36"), 7.05945, -73.1043, 80) && closeTo(byId.get("36"), 7.0938, -73.10685, 120), "36 reaches Terrarium (Kr 14) and passes Diamante (Kr 32 - Cl 102)");
   assert.ok(byId.get("36").approx && byId.get("36").sourceName === "Paradas", "36 is redrawn from its stops");
   // AMB drawings kept, with stretches adjusted to the stops
-  for (const id of ["11", "17", "27", "28", "28A", "41", "50", "51"]) {
+  for (const id of ["11", "17", "27", "28", "28A", "41", "50", "51", "54"]) {
     const r = byId.get(id);
     assert.ok(r.approx && r.sourceName === "Ajuste" && r.lengthKm > 0 && /AJUSTE SEGÚN PARADAS/.test(r.itinerary), id + " is marked as adjusted");
   }
@@ -263,7 +263,7 @@ test("extra routes traced from stops: new lines exist, are marked approximate an
     ["41", 7.12119, -73.13754, "La Feria (Cl 27 - Kr 2)"], ["P14", 7.11885, -73.1115, "Kr 33 - Cl 45"],
     ["P3", 7.13716, -73.12881, "Universidad Santo Tomás"], ["P8", 7.13716, -73.12881, "Universidad Santo Tomás"],
     ["P10", 7.13716, -73.12881, "Universidad Santo Tomás"], ["P16N", 7.11885, -73.1115, "Kr 33 - Cl 45"],
-    ["P19", 7.15808, -73.1372, "Hamacas (Kr 11 - Cl 29 N)"],
+    ["P19", 7.15808, -73.1372, "Hamacas (Kr 11 - Cl 29 N)"], ["54", 6.97468, -73.05019, "Paseo del Puente (Cl 21 - Kr 2)"],
   ];
   for (const [id, lat, lng, what] of stops) assert.ok(onRoute(byId.get(id), lat, lng, 30), `${id} passes ${what}`);
   // F1 links Floridablanca and Girón in one bus

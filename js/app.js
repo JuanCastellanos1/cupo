@@ -1,7 +1,7 @@
 // Cupo: UI orchestration. Routing logic lives in router.js; map in mapview.js.
 import { buildNetwork, planTrips } from './router.js';
 import { h, icon, textOn, safeColor, fmtMin, fmtMeters, plural } from './dom.js';
-import { POPULAR, norm } from './places.js';
+import { POPULAR, norm, routeMatches } from './places.js';
 import { reverseStreet } from './geocode.js';
 import { createCombobox } from './combobox.js';
 import { createMapView } from './mapview.js';
@@ -473,7 +473,7 @@ function renderMine() {
 
 function renderRouteList() {
   const q = norm(state.routeQuery);
-  const list = sortedRoutes().filter((r) => !q || norm(`${r.code} ${r.name} ${r.company || ''} ${r.terminal || ''} ${r.itinerary || ''}`).includes(q));
+  const list = sortedRoutes().filter((r) => routeMatches(r, state.routeQuery));
   ui.routeList.replaceChildren(...list.map((r) => h('li', null,
     h('button', { type: 'button', class: 'route-item', 'data-route': r.id, onclick: () => openRoute(r.id) },
       routeChip(r.id),

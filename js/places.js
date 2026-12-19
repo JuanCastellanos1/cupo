@@ -8,6 +8,16 @@ export function norm(s) {
     .trim();
 }
 
+// Route search: text anywhere in code/name/company/terminal/itinerary, or the code with spaces
+// ignored on both sides ("28A" finds "28 A", "p 16" finds "P16N").
+export function routeMatches(r, query) {
+  const q = norm(query);
+  if (!q) return true;
+  const compact = (s) => norm(s).replace(/ /g, '');
+  return norm(`${r.code} ${r.name} ${r.company || ''} ${r.terminal || ''} ${r.itinerary || ''}`).includes(q)
+    || compact(r.code).startsWith(compact(q));
+}
+
 export const POPULAR = [
   { name: 'UIS', sub: 'Universidad Industrial de Santander', lat: 7.1409, lng: -73.1199, aliases: ['universidad industrial de santander', 'uis'] },
   { name: 'Cabecera', sub: 'Cabecera del Llano, Bucaramanga', lat: 7.1178, lng: -73.1086, aliases: ['cabecera del llano', 'parque san pio'] },

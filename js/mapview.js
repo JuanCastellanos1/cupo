@@ -16,7 +16,12 @@ export function createMapView({ el, onPick, onDragEnd, reduceMotion }) {
     zoomControl: true,
     attributionControl: true,
   });
-  L.tileLayer(TILES, { maxZoom: 19, attribution: ATTRIB }).addTo(map);
+  const tiles = L.tileLayer(TILES, { maxZoom: 19, attribution: ATTRIB, keepBuffer: 4 }).addTo(map);
+  // on slow connections the new streets take a moment: say so instead of showing a blurry, frozen-looking map
+  const box = map.getContainer();
+  let loadingTimer = 0;
+  tiles.on('loading', () => { clearTimeout(loadingTimer); loadingTimer = setTimeout(() => box.classList.add('is-loading-tiles'), 400); });
+  tiles.on('load', () => { clearTimeout(loadingTimer); box.classList.remove('is-loading-tiles'); });
 
   const overlay = L.layerGroup().addTo(map);
   const arrowGroup = L.layerGroup().addTo(map);

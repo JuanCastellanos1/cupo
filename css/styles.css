@@ -560,3 +560,12 @@ textarea.sg-input { resize: vertical; line-height: 1.4; }
   .sg-legend { font-size: 11.5px; }
   .sg-tbtn { min-height: 42px; font-size: 11px; }
 }
+
+/* shown only when map tiles take more than ~0.4 s (slow connections) */
+.leaflet-container.is-loading-tiles::after {
+  content: 'Cargando el mapa…';
+  position: absolute; left: 50%; bottom: 28px; transform: translateX(-50%);
+  z-index: 800; pointer-events: none;
+  padding: 6px 14px; border-radius: 999px;
+  background: rgba(17, 24, 39, 0.82); color: #fff; font-size: 13px; font-weight: 600;
+}

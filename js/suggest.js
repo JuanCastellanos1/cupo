@@ -226,13 +226,22 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
     return best;
   }
 
+  // while the map flies in after a tap, further taps would land on a moving map: ignore them
+  let zoomingUntil = 0;
+  function zoomTo(p, z) {
+    zoomingUntil = Date.now() + 1500;            // safety net if zoomend never fires
+    map.once('zoomend', () => { zoomingUntil = 0; });
+    map.setView(p, z);
+  }
+
   function onMapTap(ll) {
     if (!ed || ed.step !== 'draw') return;
+    if (Date.now() < zoomingUntil) { announce('Espera un momento, estamos acercando el mapa.'); return; }
     const p = [round6(ll.lat), round6(ll.lng)];
     if (ed.kind === 'fix') { editTap(p); return; }
     if (!ed.taps.length) {
       ed.taps.push(snapPt(p));
-      if (map.getZoom() < DRAW_ZOOM) map.setView(ed.taps[0], DRAW_ZOOM);
+      if (map.getZoom() < DRAW_ZOOM) zoomTo(ed.taps[0], DRAW_ZOOM);
     } else {
       if (drawn().length >= MAX_POINTS) { announce('El recorrido ya es muy largo.'); return; }
       const seg = streetPath(ed.taps[ed.taps.length - 1], p);
@@ -294,7 +303,7 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
 
   function editTap(p) {
     if (map.getZoom() < EDIT_ZOOM) {
-      map.setView(p, DRAW_ZOOM);
+      zoomTo(p, DRAW_ZOOM);
       announce('Acercamos el mapa. Ahora toca en la línea naranja dónde empieza el tramo que está mal.');
       return;
     }

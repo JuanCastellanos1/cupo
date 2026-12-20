@@ -582,3 +582,48 @@ textarea.sg-input { resize: vertical; line-height: 1.4; }
 .sg-ask-actions .btn { width: 100%; justify-content: center; min-height: 44px; }
 .btn--danger { background: #fff; color: var(--dest-ink); border-color: var(--dest); }
 .btn--danger:hover { background: #FDECEC; }
+
+/* fixing a route by minitramos: the chosen piece / the pen, in a card over the bottom of the map */
+.sg-sw--both { background: #7C3AED; margin-left: 4px; }
+.sg-card {
+  position: absolute; z-index: 1000; left: 12px; bottom: 12px; width: min(460px, calc(100% - 84px));
+  background: var(--card); border-radius: var(--r-lg); box-shadow: var(--shadow-2); padding: 10px; display: grid; gap: 6px;
+}
+.sg-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sg-card-head .icon-btn { width: 36px; height: 36px; }
+.sg-card-title { margin: 0; font: 700 15px/1.2 var(--font-head); color: var(--green-900); }
+.sg-card-text { margin: 0; font-size: 13px; color: var(--ink-2); }
+.sg-card-row { display: flex; gap: 6px; }
+.sg-card-row--4 { display: grid; grid-template-columns: repeat(4, 1fr); }
+.sg-card .sg-tbtn { min-height: 54px; font-size: 11.5px; }
+.sg-card .sg-tbtn[aria-pressed="true"] { background: var(--green-900); border-color: var(--green-900); color: #fff; }
+.sg-tbtn--danger { color: var(--dest-ink); border-color: #F3B4B4; }
+.sg-tbtn--danger:hover:not(:disabled) { background: #FDECEC; }
+.sg-dir { display: inline-flex; width: 22px; height: 22px; align-items: center; justify-content: center; position: relative; }
+.sg-dir--both .sg-dir-back { position: absolute; transform: rotate(180deg) translateY(5px); }
+.sg-dir--both svg:first-child { transform: translateY(-5px); }
+.sg-cut {
+  display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%;
+  background: #DC2626; color: #fff; font: 800 15px/1 var(--font-body); border: 2.5px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.45);
+}
+@media (max-width: 899px) {
+  .sg-card { left: 8px; bottom: 8px; width: calc(100% - 72px); padding: 8px; }
+  .sg-card-row--4 { grid-template-columns: repeat(2, 1fr); }
+  .sg-card .sg-tbtn { min-height: 46px; }
+}
+body.sg-card-on .leaflet-bottom.leaflet-right { bottom: var(--sg-card-h, 0px) !important; }
+@media (max-width: 899px) {
+  .sg-card { width: calc(100% - 16px); }
+}
+.sg-sw--sel { background: #FACC15; margin-left: 4px; }
+.sg-back { align-self: flex-start; margin: 0 0 4px; }
+.sg-dir { display: inline-flex; }
+.sg-legend-item { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.sg-legend-item .sg-sw { margin-left: 0; }
+.sg-card-tip { color: var(--ink-2, #4b5563); }
+.sg-more { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.sg-more-btn { flex: 1 1 0; min-height: 36px; padding: 6px 10px; border: 1px dashed var(--line, #cbd5e1); border-radius: 10px; background: transparent; color: var(--ink, #111827); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.sg-more-btn:hover { background: rgba(0, 0, 0, .04); }
+.sg-more-btn:focus-visible { outline: 2px solid var(--brand, #0f5d4a); outline-offset: 2px; }
+/* the pinned Enviar bar reads as a bar over the form (the form scrolls under it), not as a button on top of the text box */
+.sg .sg-actions--sticky { border-top: 1px solid var(--line); box-shadow: 0 -8px 14px -10px rgba(0, 0, 0, .25); }

@@ -28,3 +28,19 @@ test("routeRank puts the exact code first, then codes that start with the query"
   assert.equal(routeRank(r("RD27"), "rd 27"), 0);
   assert.equal(routeRank(r("28A"), ""), 2);
 });
+
+test("a route number shows that route alone; routes that only mention it come apart", async () => {
+  const { routeResults } = await import("../js/places.js");
+  const r33 = routeResults(data.routes, "33");
+  assert.deepEqual(r33.byCode.map((r) => r.code), ["33"]);
+  assert.ok(r33.byText.length > 0 && r33.byText.every((r) => r.code !== "33"));
+  assert.deepEqual(routeResults(data.routes, "28 a").byCode.map((r) => r.id), ["28A"]);
+  assert.ok(routeResults(data.routes, "p16").byCode.length >= 2);
+  // words are not route numbers: everything that matches, in one group
+  const cumbre = routeResults(data.routes, "cumbre");
+  assert.equal(cumbre.byCode.length, 0);
+  assert.ok(cumbre.byText.some((r) => r.id === "28A"));
+  // a number that is no route code: the text matches
+  const k500 = routeResults(data.routes, "999");
+  assert.equal(k500.byCode.length, 0);
+});

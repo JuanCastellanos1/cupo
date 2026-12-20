@@ -26,6 +26,21 @@ export function routeRank(r, query) {
   return c === q ? 0 : c.startsWith(q) ? 1 : 2;
 }
 
+/**
+ * Route search results in two groups. When the query looks like a route number ("33", "28 a", "p16")
+ * and some codes match it, those come first and alone (byCode); routes that only mention it in their
+ * name or itinerary ("Carrera 33") go to byText, shown on request. Otherwise everything is in byText.
+ */
+export function routeResults(routes, query) {
+  const q = norm(query);
+  const all = routes.filter((r) => routeMatches(r, query))
+    .map((r, i) => [routeRank(r, query), i, r]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const looksLikeCode = /^[a-z]{0,3} ?\d{1,3} ?[a-z]?$/.test(q);
+  const byCode = looksLikeCode ? all.filter((x) => x[0] < 2).map((x) => x[2]) : [];
+  if (!byCode.length) return { byCode: [], byText: all.map((x) => x[2]) };
+  return { byCode, byText: all.filter((x) => x[0] === 2).map((x) => x[2]) };
+}
+
 export const POPULAR = [
   { name: 'UIS', sub: 'Universidad Industrial de Santander', lat: 7.1409, lng: -73.1199, aliases: ['universidad industrial de santander', 'uis'] },
   { name: 'Cabecera', sub: 'Cabecera del Llano, Bucaramanga', lat: 7.1178, lng: -73.1086, aliases: ['cabecera del llano', 'parque san pio'] },

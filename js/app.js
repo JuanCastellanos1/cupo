@@ -1,7 +1,7 @@
 // Cupo: UI orchestration. Routing logic lives in router.js; map in mapview.js.
 import { buildNetwork, planTrips } from './router.js';
 import { h, icon, textOn, safeColor, fmtMin, fmtMeters, plural } from './dom.js';
-import { POPULAR, norm, routeMatches, routeRank } from './places.js';
+import { POPULAR, norm, routeResults } from './places.js';
 import { reverseStreet } from './geocode.js';
 import { createCombobox } from './combobox.js';
 import { createMapView } from './mapview.js';
@@ -32,6 +32,7 @@ const state = {
   tab: 'plan',
   routeId: null,
   routeQuery: '',
+  routeMore: false,
 };
 
 let ui = {};
@@ -473,8 +474,14 @@ function renderMine() {
 
 function renderRouteList() {
   const q = norm(state.routeQuery);
-  const list = sortedRoutes().filter((r) => routeMatches(r, state.routeQuery))
-    .map((r, i) => [routeRank(r, state.routeQuery), i, r]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map((x) => x[2]);
+  const { byCode, byText } = routeResults(sortedRoutes(), state.routeQuery);
+  // a route number: that route alone; the ones that only mention the number ("Carrera 33") on request
+  const list = byCode.length && !state.routeMore ? byCode : [...byCode, ...byText];
+  const more = byCode.length && byText.length
+    ? h('li', { class: 'route-more' }, h('button', { type: 'button', class: 'linkish', 'aria-expanded': String(state.routeMore),
+      onclick: () => { state.routeMore = !state.routeMore; renderRouteList(); } },
+      state.routeMore ? 'Ver solo la ruta ' + byCode.map((r) => r.code).join(', ') : `Ver ${byText.length} ${plural(byText.length, 'ruta más que menciona', 'rutas más que mencionan')} «${state.routeQuery.trim()}» en su recorrido`))
+    : null;
   ui.routeList.replaceChildren(...list.map((r) => h('li', null,
     h('button', { type: 'button', class: 'route-item', 'data-route': r.id, onclick: () => openRoute(r.id) },
       routeChip(r.id),
@@ -482,8 +489,9 @@ function renderRouteList() {
         h('strong', null, r.name),
         h('span', null, [r.system ? 'SITME' : r.company, r.freqPeak ? `cada ${r.freqPeak} min` : null, r.approx ? 'trazado aproximado' : null].filter(Boolean).join(' · '))),
       icon('chevron', { size: 18, cls: 'route-item-chev' })))));
+  if (more) ui.routeList.appendChild(more);
   $('routeFilterInfo').textContent = state.routes.length
-    ? (q ? `${list.length} ${plural(list.length, 'ruta encontrada', 'rutas encontradas')}` : `${state.routes.length} rutas del AMB y del SITME. Toca una para verla en el mapa.`)
+    ? (q ? (byCode.length ? `${byCode.length === 1 ? 'La ruta' : 'Las rutas'} con el número «${state.routeQuery.trim()}»` : `${list.length} ${plural(list.length, 'ruta encontrada', 'rutas encontradas')}`) : `${state.routes.length} rutas del AMB y del SITME. Toca una para verla en el mapa.`)
     : 'Cargando rutas…';
   if (state.routes.length && !list.length) ui.routeList.replaceChildren(h('li', { class: 'muted pad' }, 'No hay rutas con esa búsqueda.'));
 }
@@ -541,8 +549,8 @@ function openRoute(id) {
   ui.routeDetail.replaceChildren(card);
   ui.routeDetail.hidden = false;
   $('routesIndex').hidden = true;
-  mapView.drawRoute(r, insets());
   if (!desktopMq.matches && sheet.snap === 'full') sheet.setSnap('half');
+  mapView.drawRoute(r, insets());
   updateSummary();
   announce(`Ruta ${r.code}, ${r.name}.`);
   $('routeBack').focus({ preventScroll: true });
@@ -555,6 +563,7 @@ function closeRoute() {
   ui.routeDetail.hidden = true;
   $('routesIndex').hidden = false;
   mapView.clearOverlay();
+  if (!desktopMq.matches && sheet.snap !== 'full') sheet.setSnap('full');   // back to the list
   updateSummary();
   const btn = ui.routeList.querySelector(`[data-route="${CSS.escape(String(id))}"]`);
   if (btn) btn.focus({ preventScroll: false });
@@ -636,10 +645,17 @@ function wireUi() {
   }
   // peek sheet: picking a tab should reveal its content
   for (const t of [$('tabPlan'), $('tabRoutes')]) {
-    t.addEventListener('click', () => { if (!desktopMq.matches && sheet.snap === 'peek') sheet.setSnap('half'); });
+    t.addEventListener('click', () => {
+      if (desktopMq.matches) return;
+      // Rutas is a list to scroll: open it tall. With a route open (its map matters), or Planear: half
+      if (t.id === 'tabRoutes' && !state.routeId) { if (sheet.snap !== 'full') sheet.setSnap('full'); }
+      else if (sheet.snap === 'peek') sheet.setSnap('half');
+    });
   }
 
-  $('routeFilter').addEventListener('input', (e) => { state.routeQuery = e.target.value; renderRouteList(); });
+  $('routeFilter').addEventListener('input', (e) => { state.routeQuery = e.target.value; state.routeMore = false; renderRouteList(); });
+  // typing a route: the list gets the whole screen (the keyboard takes the bottom half)
+  $('routeFilter').addEventListener('focus', () => { if (!desktopMq.matches && sheet.snap !== 'full') sheet.setSnap('full'); });
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && state.tab === 'routes' && state.routeId && !e.defaultPrevented && !(suggest && suggest.active())) closeRoute();
   });

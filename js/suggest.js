@@ -107,8 +107,53 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
     onExit();
   }
 
-  function cancel() {
-    if (ed && ed.step === 'draw' && (ed.taps.length > 1 || (ed.kind === 'fix' && edited())) && !window.confirm('¿Salir sin enviar? Se borra lo que dibujaste.')) return;
+  /**
+   * Asks yes/no inside the page (the browser's own confirm box is easy to miss on phones and some
+   * browsers never show it). Resolves true only on the "yes" button; Esc, the backdrop or "no" give false.
+   */
+  function askConfirm({ title, text, yes, no }) {
+    return new Promise((resolve) => {
+      const dlg = h('dialog', { class: 'sg-ask', 'aria-labelledby': 'sgAskTitle', 'aria-describedby': 'sgAskText' },
+        h('h2', { id: 'sgAskTitle', class: 'sg-ask-title' }, title),
+        h('p', { id: 'sgAskText', class: 'sg-ask-text' }, text),
+        h('div', { class: 'sg-ask-actions' },
+          h('button', { type: 'button', class: 'btn btn--primary', 'data-v': 'no' }, no),
+          h('button', { type: 'button', class: 'btn btn--danger', 'data-v': 'yes' }, yes)));
+      let done = false;
+      // settle here rather than on the dialog's 'close' event, which some browsers deliver late or never
+      const finish = (answer) => {
+        if (done) return;
+        done = true;
+        if (dlg.open) dlg.close();
+        dlg.remove();
+        resolve(answer);
+      };
+      dlg.addEventListener('click', (e) => {
+        const b = e.target.closest('button[data-v]');
+        if (b) finish(b.dataset.v === 'yes');
+        else if (e.target === dlg) {
+          // the dialog's own padding is also e.target === dlg: only a tap outside its box is the backdrop
+          const r = dlg.getBoundingClientRect();
+          if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) finish(false);
+        }
+      });
+      dlg.addEventListener('cancel', (e) => { e.preventDefault(); finish(false); });   // Esc
+      dlg.addEventListener('close', () => finish(false));
+      document.body.appendChild(dlg);
+      dlg.showModal();
+      dlg.querySelector('[data-v="no"]').focus();   // the safe choice has the focus
+    });
+  }
+
+  async function cancel() {
+    if (ed && ed.step === 'draw' && (ed.taps.length > 1 || (ed.kind === 'fix' && edited()))) {
+      const ok = await askConfirm({
+        title: '¿Salir sin enviar?',
+        text: ed.kind === 'fix' ? 'Se borran los cambios que le hiciste a la ruta.' : 'Se borra lo que dibujaste.',
+        yes: 'Sí, salir', no: 'Seguir editando',
+      });
+      if (!ok || !ed) return;
+    }
     close();
     announce('Saliste sin enviar nada.');
   }
@@ -394,9 +439,16 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
     announce('Último paso deshecho.');
   }
 
-  function resetEdit() {
+  async function resetEdit() {
     if (!edited() && ed.sel.a == null) return;
-    if (edited() && !window.confirm('¿Borrar todos tus cambios y volver a la ruta como está hoy?')) return;
+    if (edited()) {
+      const ok = await askConfirm({
+        title: '¿Borrar tus cambios?',
+        text: 'La ruta vuelve a como está hoy.',
+        yes: 'Sí, borrar', no: 'No, dejarlos',
+      });
+      if (!ok || !ed) return;
+    }
     ed.hist.push(snapshot());
     ed.edit = copyLine(ed.base);
     ed.sel = freshSel();

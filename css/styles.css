@@ -569,3 +569,16 @@ textarea.sg-input { resize: vertical; line-height: 1.4; }
   padding: 6px 14px; border-radius: 999px;
   background: rgba(17, 24, 39, 0.82); color: #fff; font-size: 13px; font-weight: 600;
 }
+
+/* in-page yes/no question (replaces the browser's confirm box) */
+.sg-ask {
+  width: min(92vw, 380px); padding: 20px; border: 0; border-radius: var(--r-lg);
+  background: var(--card); color: var(--ink); box-shadow: var(--shadow-2);
+}
+.sg-ask::backdrop { background: rgba(20, 33, 29, .45); }
+.sg-ask-title { margin: 0 0 6px; font: 700 20px/1.2 var(--font-head); }
+.sg-ask-text { margin: 0 0 16px; color: var(--ink-2); font-size: 15px; }
+.sg-ask-actions { display: flex; flex-direction: column; gap: 8px; }
+.sg-ask-actions .btn { width: 100%; justify-content: center; min-height: 44px; }
+.btn--danger { background: #fff; color: var(--dest-ink); border-color: var(--dest); }
+.btn--danger:hover { background: #FDECEC; }

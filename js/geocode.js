@@ -231,7 +231,7 @@ async function searchPhoton(q, signal, bias) {
     q,
     lat: String(bias.lat),
     lon: String(bias.lng),
-    limit: '10',
+    limit: '25',
     lang: 'default',
     bbox: BBOX,
   });
@@ -256,7 +256,7 @@ async function searchNominatim(q, signal) {
     countrycodes: 'co',
     viewbox: '-73.25,7.20,-72.98,6.92',
     bounded: '1',
-    limit: '6',
+    limit: '15',
     'accept-language': 'es',
   });
   const res = await fetch(`${NOMINATIM}/search?${params}`, { signal, headers: { Accept: 'application/json' } });

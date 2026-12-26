@@ -77,3 +77,25 @@ export function matchPlaces(q, limit = 6) {
   scored.sort((a, b) => a[0] - b[0]);
   return scored.slice(0, limit).map((s) => s[1]);
 }
+
+// ---------------------------------------------------------------- recent places (only on this device)
+const RECENT_KEY = 'cupo:recientes';
+const MAX_RECENT = 5;
+
+export function getRecent() {
+  try {
+    const list = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
+    return Array.isArray(list) ? list.filter((p) => p && p.label && Number.isFinite(p.lat) && Number.isFinite(p.lng)).slice(0, MAX_RECENT) : [];
+  } catch { return []; }
+}
+
+export function addRecent({ label, sub = '', lat, lng }) {
+  try {
+    const rest = getRecent().filter((p) => norm(p.label) !== norm(label) || Math.abs(p.lat - lat) + Math.abs(p.lng - lng) > 0.002);
+    localStorage.setItem(RECENT_KEY, JSON.stringify([{ label, sub, lat, lng }, ...rest].slice(0, MAX_RECENT)));
+  } catch { /* private mode: no recents */ }
+}
+
+export function clearRecent() {
+  try { localStorage.removeItem(RECENT_KEY); } catch { /* nothing to clear */ }
+}

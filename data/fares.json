@@ -1,0 +1,19 @@
+{
+ "year": 2026,
+ "currency": "COP",
+ "short": 3000,
+ "long": 3600,
+ "longRoutes": ["37", "39", "40", "43", "44", "45", "48", "49", "50", "51", "52", "53", "54", "56"],
+ "shortRoutes": ["1", "2", "3", "4", "5", "7", "9", "10", "11", "13", "14", "15", "16", "17", "21", "22", "23", "24", "25", "26", "27", "28", "28A", "30", "31", "32", "33", "34", "36", "41"],
+ "longSitme": ["P16N", "P16S", "P8", "RD27"],
+ "source": {
+  "name": "Vanguardia, 5 ene. 2026",
+  "url": "https://www.vanguardia.com/area-metropolitana/bucaramanga/2026/01/05/asi-quedaron-las-tarifas-de-bus-urbano-y-metrolinea/"
+ },
+ "notes": [
+  "Valores 2026: Vanguardia. Qué ruta paga tarifa larga: tabla del proyecto de acuerdo metropolitano del AMB (https://www.amb.gov.co/download/40932/), que proponía 3.100 para la corta; quedó en 3.000.",
+  "longSitme es un supuesto: la prensa solo nombra larga la ruta Piedecuesta - Quebrada Seca, así que las SITME que llegan a Piedecuesta se cuentan largas.",
+  "Rutas que no están en ninguna lista: se cuentan cortas y la app las marca como sin confirmar.",
+  "Para 2027: cambiar year, short, long y las listas cuando el AMB publique el acuerdo."
+ ]
+}

@@ -10,6 +10,8 @@ Serve locally with `py -3 -m http.server 8080` from `cupo/`.
   Each: `{title, iframes, fields}`; fields keys: `CÓDIGO, RUTA, TERMINAL, EMPRESA, CARTEL DE RUTA IDA, CARTEL DE RUTA REGRESO, RECORRIDO, LONGITUD (Kms.), FRECUENCIA PICO, FRECUENCIA VALLE, FRECUENCIA VALLE|BAJA DEMANDA, PRIMER DESPACHO, PRIMER DESPACHO|BAJA DEMANDA, ULTIMO DESPACHO, ULTIMO DESPACHO|BAJA DEMANDA, NIVEL DE SERVICIO, CLASE` (some may be missing: handle gracefully). Two routes share code "28"; the one with CÓDIGO "28 A" is route **28A** (KML file `r_28A.kml`).
 - `data/raw/kml/r_<code>.kml` (code without spaces, e.g. `r_1.kml`, `r_28A.kml`): Google My Maps export, one `<LineString>` per file, `<coordinates>` = `lng,lat,0` tuples. Most are closed loops (first≈last). Assume the coordinate order is the direction of travel.
 
+> Lo que cambió después (mapa base, buscador, caminatas por puentes, costos) está en `README.md`, que manda sobre este documento.
+
 ## Output data: `data/routes.json` (built by `tools/build_data.py`, Python 3 stdlib only)
 ```json
 { "generated": "ISO date", "source": "AMB url",

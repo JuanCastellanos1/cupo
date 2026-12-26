@@ -1,10 +1,20 @@
 // Pedestrian graph (data/walk.json, built by tools/build_walk.py). Pure ES module, no DOM.
 // API:
 //   decodeWalk(json)                 -> graph
-//   snap(g, {lat,lng}, maxM)         -> snap | null   (nearest point on a walkable street)
-//   tree(g, snap, limitM)            -> shortest-path tree from that snap (Dijkstra, bounded)
+//   snap(g, {lat,lng}, maxM, opts)   -> snap | null   (nearest point on a walkable street)
+//   tree(g, snap, limitM)            -> best-walk tree from that snap (Dijkstra, bounded)
 //   treeDist(g, tree, snap)          -> meters from the tree's source to snap (Infinity if beyond)
-//   route(g, fromSnap, toSnap, lim)  -> { meters, path: [[lat,lng],...] } | null
+//   route(g, fromSnap, toSnap, lim)  -> { meters, minutes, path: [[lat,lng],...], parts } | null
+// Walks are chosen by effort, not only by length: footbridges and streets are preferred over the shoulder
+// of a fast road or a trail, and edges that cannot be walked are never used (kinds: tools/build_walk.py).
+// opts { trace: true } (the route editor, which follows buses) ignores all that: plain length, every edge.
+
+const WALK_M_PER_MIN = 75; // 4.5 km/h
+//        effort per meter, extra effort (m), time per meter vs. level street
+const KINDS = {
+  r: [1, 0, 1], p: [1, 0, 1], c: [1, 0, 1], b: [1, 0, 1.15], u: [1.15, 0, 1], s: [1.4, 0, 1.8],
+  t: [1.6, 0, 1.2], g: [1, 80, 1], f: [2.5, 0, 1], F: [1.8, 0, 1], x: [Infinity, 0, 1],
+};
 
 const R_EARTH = 6371008.8;
 const rad = Math.PI / 180;
@@ -47,6 +57,13 @@ export function decodeWalk(data) {
   }
   gStart[ne] = gLat.length;
 
+  const kinds = data.kinds || 'r'.repeat(ne); // v1 files have no kinds: every edge is a street
+  const ecost = new Float64Array(ne);
+  for (let e = 0; e < ne; e++) {
+    const [f, extra] = KINDS[kinds[e]] || KINDS.r;
+    ecost[e] = elen[e] * f + extra;
+  }
+
   // CSR adjacency (undirected)
   const deg = new Int32Array(nn + 1);
   for (let e = 0; e < ne; e++) { deg[ea[e] + 1]++; deg[eb[e] + 1]++; }
@@ -59,7 +76,7 @@ export function decodeWalk(data) {
   }
 
   const g = {
-    n: nn, lat, lng, ea, eb, elen, gStart, gLat: Float64Array.from(gLat), gLng: Float64Array.from(gLng),
+    n: nn, lat, lng, ea, eb, elen, ecost, kinds, gStart, gLat: Float64Array.from(gLat), gLng: Float64Array.from(gLng),
     adjStart: deg, adjTo, adjE, grid: new Map(), lat0: 0, kx: 0, ky: rad * R_EARTH,
   };
   let s = 0;
@@ -88,8 +105,8 @@ export function decodeWalk(data) {
 }
 
 // ---------------------------------------------------------------- snapping
-/** Nearest point on the walk network within maxM (straight meters). */
-export function snap(g, pt, maxM = 250) {
+/** Nearest point on the walk network within maxM (straight meters). opts.accept(edge, segK) filters candidates. */
+export function snap(g, pt, maxM = 250, { trace = false, accept = null } = {}) {
   const px = pt.lng * g.kx, py = pt.lat * g.ky;
   const cx0 = Math.floor(px / CELL_M), cy0 = Math.floor(py / CELL_M);
   let best = null;
@@ -104,6 +121,7 @@ export function snap(g, pt, maxM = 250) {
         for (const e of arr) {
           if (checked.has(e)) continue;
           checked.add(e);
+          if (!trace && g.kinds[e] === 'x') continue;
           let along = 0;
           for (let k = g.gStart[e]; k < g.gStart[e + 1] - 1; k++) {
             const x1 = g.gLng[k] * g.kx, y1 = g.gLat[k] * g.ky, x2 = g.gLng[k + 1] * g.kx, y2 = g.gLat[k + 1] * g.ky;
@@ -111,7 +129,7 @@ export function snap(g, pt, maxM = 250) {
             const t = L2 > 0 ? Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / L2)) : 0;
             const qx = x1 + t * dx, qy = y1 + t * dy;
             const d = Math.hypot(px - qx, py - qy);
-            if (!best || d < best.off) best = { edge: e, segK: k, t, alongPlanar: along + t * L, planarLen: 0, off: d, lat: qy / g.ky, lng: qx / g.kx };
+            if ((!best || d < best.off) && (!accept || accept(e, k))) best = { edge: e, segK: k, t, alongPlanar: along + t * L, planarLen: 0, off: d, lat: qy / g.ky, lng: qx / g.kx };
             along += L;
           }
           if (best && best.edge === e) best.planarLen = along;
@@ -162,42 +180,56 @@ class Heap {
   }
 }
 
-/** Bounded Dijkstra from a snap. Returns { src, dist: Map<vertex, m>, prev: Map<vertex, [fromVertex, edge]> }.
- *  With target (a snap), stops as soon as the distance to target is settled. */
-export function tree(g, s, limit, target) {
-  const dist = new Map(), prev = new Map();
+/** Bounded Dijkstra from a snap: least effort, never beyond `limit` meters.
+ *  Returns { src, cost: Map<vertex, effort>, dist: Map<vertex, m>, prev: Map<vertex, [fromVertex, edge]> }.
+ *  With target (a snap), stops as soon as the way to target is settled. */
+export function tree(g, s, limit, target, { trace = false } = {}) {
+  const W = trace ? g.elen : g.ecost;
+  const cost = new Map(), dist = new Map(), prev = new Map();
   const h = new Heap();
-  const a = g.ea[s.edge], b = g.eb[s.edge], L = g.elen[s.edge];
-  const relax = (v, d, from, e) => {
-    if (d > limit) return;
-    const cur = dist.get(v);
-    if (cur !== undefined && cur <= d) return;
-    dist.set(v, d); prev.set(v, [from, e]); h.push(d, v);
+  const a = g.ea[s.edge], b = g.eb[s.edge], L = g.elen[s.edge], w = W[s.edge] / L;
+  const relax = (v, c, d, from, e) => {
+    if (d > limit || c === Infinity) return;
+    const cur = cost.get(v);
+    if (cur !== undefined && cur <= c) return;
+    cost.set(v, c); dist.set(v, d); prev.set(v, [from, e]); h.push(c, v);
   };
-  relax(a, s.off + s.along, -1, s.edge);
-  relax(b, s.off + (L - s.along), -1, s.edge);
+  relax(a, s.off + s.along * w, s.off + s.along, -1, s.edge);
+  relax(b, s.off + (L - s.along) * w, s.off + (L - s.along), -1, s.edge);
   const done = new Set();
-  const out = { src: s, dist, prev };
-  const tA = target ? g.ea[target.edge] : -1, tB = target ? g.eb[target.edge] : -1;
+  const out = { src: s, cost, dist, prev, W };
   while (h.size) {
-    const u = h.pop(), du = h.lastKey;
-    if (done.has(u) || du > dist.get(u)) continue;
+    const u = h.pop(), cu = h.lastKey;
+    if (done.has(u) || cu > cost.get(u)) continue;
     done.add(u);
-    if (target && du + target.off >= treeDist(g, out, target)) break;
-    for (let k = g.adjStart[u]; k < g.adjStart[u + 1]; k++) relax(g.adjTo[k], du + g.elen[g.adjE[k]], u, g.adjE[k]);
+    if (target && cu >= arrive(g, out, target).cost) break;
+    const du = dist.get(u);
+    for (let k = g.adjStart[u]; k < g.adjStart[u + 1]; k++) {
+      const e = g.adjE[k];
+      relax(g.adjTo[k], cu + W[e], du + g.elen[e], u, e);
+    }
   }
   return out;
 }
 
+/** Best way to finish at snap t: { cost, meters, via: 'a' | 'b' | 'same' | null } */
+function arrive(g, tr, t) {
+  const e = t.edge, L = g.elen[e], w = tr.W[e] / L;
+  const best = { cost: Infinity, meters: Infinity, via: null };
+  const offer = (cost, meters, via) => { if (cost < best.cost) { best.cost = cost; best.meters = meters; best.via = via; } };
+  if (tr.src.edge === e) {
+    const d = Math.abs(tr.src.along - t.along);
+    offer(tr.src.off + d * w + t.off, tr.src.off + d + t.off, 'same');
+  }
+  const ca = tr.cost.get(g.ea[e]), cb = tr.cost.get(g.eb[e]);
+  if (ca !== undefined) offer(ca + t.along * w + t.off, tr.dist.get(g.ea[e]) + t.along + t.off, 'a');
+  if (cb !== undefined) offer(cb + (L - t.along) * w + t.off, tr.dist.get(g.eb[e]) + (L - t.along) + t.off, 'b');
+  return best;
+}
+
 /** Walking meters from the tree's source to snap t (Infinity if out of range). */
 export function treeDist(g, tr, t) {
-  const e = t.edge, L = g.elen[e];
-  const da = tr.dist.get(g.ea[e]), db = tr.dist.get(g.eb[e]);
-  let best = Infinity;
-  if (da !== undefined) best = da + t.along;
-  if (db !== undefined) best = Math.min(best, db + (L - t.along));
-  if (tr.src.edge === e) best = Math.min(best, tr.src.off + Math.abs(tr.src.along - t.along));
-  return best + t.off;
+  return arrive(g, tr, t).meters;
 }
 
 // ---------------------------------------------------------------- geometry
@@ -224,20 +256,29 @@ function edgePart(g, e, along1, along2, out) {
   out.push(at(along2));
 }
 
-/** Shortest walk between two snaps: { meters, path } or null when farther than limit. */
-export function route(g, from, to, limit = 8000) {
-  const tr = tree(g, from, limit, to);
-  const meters = treeDist(g, tr, to);
-  if (!Number.isFinite(meters)) return null;
+/**
+ * Best walk between two snaps, or null when there is no walkable way within limit meters.
+ * -> { meters, minutes, path, parts: [{ kind, meters, at: [lat,lng] }] }  parts = consecutive stretches of one kind.
+ */
+export function route(g, from, to, limit = 8000, opts = {}) {
+  const tr = tree(g, from, limit, to, opts);
+  const end = arrive(g, tr, to);
+  if (!Number.isFinite(end.meters)) return null;
   const path = [[from.src.lat, from.src.lng]];
+  const parts = [];
+  let minutes = (from.off + to.off) / WALK_M_PER_MIN;
+  const go = (e, along1, along2) => {
+    const m = Math.abs(along2 - along1), kind = g.kinds[e], i0 = path.length;
+    edgePart(g, e, along1, along2, path);
+    minutes += (m * (KINDS[kind] || KINDS.r)[2]) / WALK_M_PER_MIN;
+    const last = parts[parts.length - 1];
+    if (last && last.kind === kind) { last.meters += m; last.to = path.length; }
+    else parts.push({ kind, meters: m, from: i0, to: path.length });
+  };
   const e = to.edge, L = g.elen[e];
-  const same = from.edge === e ? from.off + Math.abs(from.along - to.along) + to.off : Infinity;
-  if (same <= meters + 1e-6) {
-    edgePart(g, e, from.along, to.along, path);
-  } else {
-    const da = tr.dist.get(g.ea[e]), db = tr.dist.get(g.eb[e]);
-    const viaA = da !== undefined && (db === undefined || da + to.along <= db + (L - to.along));
-    let v = viaA ? g.ea[e] : g.eb[e];
+  if (end.via === 'same') go(e, from.along, to.along);
+  else {
+    let v = end.via === 'a' ? g.ea[e] : g.eb[e];
     // walk back to the source
     const chain = [];
     for (;;) {
@@ -248,14 +289,14 @@ export function route(g, from, to, limit = 8000) {
     }
     chain.reverse();
     for (const [u, pe, w] of chain) {
-      if (u === -1) {
-        // first piece: from the source snap along its edge to vertex w
-        edgePart(g, pe, from.along, w === g.ea[pe] ? 0 : g.elen[pe], path);
-      } else {
-        edgePart(g, pe, u === g.ea[pe] ? 0 : g.elen[pe], u === g.ea[pe] ? g.elen[pe] : 0, path);
-      }
+      const wAt = w === g.ea[pe] ? 0 : g.elen[pe]; // edges never start and end at the same vertex
+      go(pe, u === -1 ? from.along : g.elen[pe] - wAt, wAt);
     }
-    edgePart(g, e, viaA ? 0 : L, to.along, path);
+    go(e, end.via === 'a' ? 0 : L, to.along);
+  }
+  for (const p of parts) {
+    p.at = path[(p.from + p.to - 1) >> 1];
+    delete p.from; delete p.to;
   }
   path.push([to.src.lat, to.src.lng]);
   // drop consecutive duplicates
@@ -264,5 +305,5 @@ export function route(g, from, to, limit = 8000) {
     const p = clean[clean.length - 1];
     if (Math.abs(p[0] - path[i][0]) > 1e-7 || Math.abs(p[1] - path[i][1]) > 1e-7) clean.push(path[i]);
   }
-  return { meters, path: clean };
+  return { meters: end.meters, minutes, path: clean, parts };
 }

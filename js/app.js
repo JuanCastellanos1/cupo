@@ -9,10 +9,13 @@ import { createSheet } from './sheet.js';
 import { createSuggest } from './suggest.js';
 import { fetchAccepted } from './remote.js';
 import { applyAccepted } from './suggest-core.js';
+import { busFare, tripCost, fmtCop, offHours, serviceAt } from './fares.js';
+import { walkNotes, tripHash, tripFromHash } from './trip.js';
 
 const $ = (id) => document.getElementById(id);
 const desktopMq = window.matchMedia('(min-width: 900px)');
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const MAP_POINT = 'Punto en el mapa';
 const AMB_URL = 'https://www.amb.gov.co/rutas-publico-colectivo-complementario/';
 
 const state = {
@@ -33,6 +36,9 @@ const state = {
   routeId: null,
   routeQuery: '',
   routeMore: false,
+  fares: null,
+  depart: null, // 'HH:MM', or null = now
+  start: null,  // Date the current results were planned for
 };
 
 let ui = {};
@@ -86,11 +92,40 @@ function freqText(r) {
 function setPoint(kind, pt, { fly = true } = {}) {
   state[kind] = pt ? { lat: pt.lat, lng: pt.lng, label: pt.label } : null;
   mapView.setPoint(kind, state[kind]);
+  mapView.clearPins();
   ui[kind].setValue(pt ? pt.label : '');
   if (pt) state.notice = null;
   if (pt && fly && !(state.origin && state.dest) && inAmb(pt)) mapView.flyTo(pt);
   maybePlan();
 }
+
+/** A tapped point gets the name of its street as soon as we know it. */
+async function nameByStreet(kind, pt) {
+  try {
+    const name = await reverseStreet(pt.lat, pt.lng);
+    const p = state[kind];
+    if (!name || !p || p.lat !== pt.lat || p.lng !== pt.lng || p.label !== MAP_POINT) return;
+    p.label = `Cerca de ${name}`;
+    ui[kind].setValue(p.label);
+    if (state.status === 'results') render();
+  } catch { /* the generic name stays */ }
+}
+
+/** When the trip starts: now, or today at the chosen time (tomorrow if that time already passed by more than an hour). */
+function startTime() {
+  const d = new Date();
+  if (!state.depart) return d;
+  const [hh, mm] = state.depart.split(':').map(Number);
+  const t = new Date(d);
+  t.setHours(hh, mm, 0, 0);
+  if (d - t > 3600e3) t.setDate(t.getDate() + 1);
+  return t;
+}
+
+const fmtClock = (d) => {
+  const hh = d.getHours();
+  return `${hh % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${hh < 12 ? 'a.\u00a0m.' : 'p.\u00a0m.'}`.replace(' ', '\u00a0');
+};
 
 function maybePlan() {
   planToken += 1;
@@ -122,11 +157,18 @@ function maybePlan() {
   setTimeout(() => {
     if (token !== planToken) return;
     try {
-      const res = planTrips(state.network, { lat: state.origin.lat, lng: state.origin.lng }, { lat: state.dest.lat, lng: state.dest.lng }, { now: new Date() });
+      const from = { lat: state.origin.lat, lng: state.origin.lng };
+      const to = { lat: state.dest.lat, lng: state.dest.lng };
+      state.start = startTime();
+      let res = planTrips(state.network, from, to, { now: state.start, active: (r, now) => serviceAt(r, now) === 'ok' });
+      // nothing runs at this time: show the trips anyway, each one says so
+      if (!res.options.length) res = planTrips(state.network, from, to, { now: state.start });
       state.options = (res && res.options) || [];
       state.walkOnly = (res && res.walkOnly) || null;
       state.status = state.options.length ? 'results' : 'noroute';
-      state.selected = 0;
+      // so close that the bus saves less than 5 min: suggest walking first
+      const w = state.walkOnly;
+      state.selected = w && w.meters <= 1200 && state.options.length && Math.min(...state.options.map((o) => o.totalMin)) > w.minutes - 5 ? 'walk' : 0;
     } catch (err) {
       console.error(err);
       state.status = 'error';
@@ -147,7 +189,7 @@ function maybePlan() {
 function drawSelection() {
   if (state.tab !== 'plan') return;
   if (state.selected === 'walk' && state.walkOnly) {
-    mapView.drawWalk(state.origin, state.dest, insets(), state.walkOnly.path);
+    mapView.drawWalk(state.origin, state.dest, insets(), state.walkOnly.path, state.walkOnly.parts);
     return;
   }
   const opt = state.options[state.selected];
@@ -264,20 +306,22 @@ function render() {
         [h('button', { type: 'button', class: 'btn', onclick: swap }, 'Intercambiar puntos')]));
       break;
     case 'noroute':
-      if (walkCard()) nodes.push(walkCard());
+      nodes.push(departRow());
+      if (walkCard(4000)) nodes.push(walkCard(4000));
       nodes.push(messageCard('alert', 'No encontramos una ruta', 'Ninguna combinación de buses conecta bien esos dos puntos. Prueba así:',
         [], [
           'Mueve el origen o el destino hacia una avenida principal (arrastra el marcador).',
           'Revisa que ambos puntos estén en el área metropolitana.',
-          'Si es cerca, quizá te convenga caminar.',
+          state.walkOnly ? 'Si es cerca, quizá te convenga caminar.' : 'A pie tampoco hay un paso seguro: hay una vía rápida o un terreno sin camino en medio.',
         ]));
       break;
     case 'results': {
+      nodes.push(departRow());
       const wc = walkCard();
       if (wc) nodes.push(wc);
       nodes.push(h('p', { class: 'list-head' }, `${state.options.length} ${plural(state.options.length, 'opción', 'opciones')} para llegar`));
       state.options.forEach((o, i) => nodes.push(optionCard(o, i)));
-      nodes.push(h('p', { class: 'fine' }, 'Tiempos aproximados. Los buses complementarios paran donde les haces la parada.'));
+      nodes.push(h('p', { class: 'fine' }, 'Tiempos y costos aproximados. Los buses complementarios paran donde les haces la parada.'));
       break;
     }
     default:
@@ -361,9 +405,41 @@ function needOneCard() {
     popularChips(kind));
 }
 
-function walkCard() {
+/** Departure time + share, above the results. */
+function departRow() {
+  const input = h('input', { type: 'time', id: 'departInput', class: 'depart-input', 'aria-label': 'Hora de salida', value: state.depart || '', hidden: !state.depart,
+    onchange: (e) => { state.depart = e.target.value || null; focusAfterRender = 'depart'; maybePlan(); } });
+  const sel = h('select', { class: 'depart-select', 'aria-label': 'Cuándo sales', 'data-focus': 'depart',
+    onchange: (e) => {
+      if (e.target.value === 'now') { state.depart = null; focusAfterRender = 'depart'; maybePlan(); return; }
+      const d = new Date();
+      input.value = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      input.hidden = false;
+      input.focus();
+    } }, h('option', { value: 'now', selected: !state.depart }, 'Salgo ahora'), h('option', { value: 'at', selected: !!state.depart }, 'Salgo a las'));
+  return h('div', { class: 'depart' }, icon('clock', { size: 18 }), sel, input,
+    h('button', { type: 'button', class: 'depart-share', onclick: share }, icon('share', { size: 18 }), 'Compartir'));
+}
+
+async function share() {
+  const url = `${location.origin}${location.pathname}${tripHash(state.origin, state.dest)}`;
+  const text = `De ${state.origin.label} a ${state.dest.label} en bus`;
+  try {
+    if (navigator.share && !desktopMq.matches) { await navigator.share({ title: 'Cupo', text, url }); return; }
+    await navigator.clipboard.writeText(url);
+    state.notice = { kind: 'ok', text: 'Enlace del viaje copiado. Incluye los dos puntos: compártelo solo con quien quieras que los vea.' };
+  } catch (e) {
+    if (e && e.name === 'AbortError') return;
+    state.notice = { kind: 'warn', text: `No pudimos copiarlo. Este es el enlace: ${url}` };
+  }
+  render();
+  announce(state.notice.text);
+}
+
+function walkCard(max = 1200) {
   const w = state.walkOnly;
-  if (!w || !(w.meters <= 1200)) return null;
+  if (!w || !(w.meters <= max)) return null;
+  const notes = walkNotes(w).map((n) => n.text);
   const selected = state.selected === 'walk';
   return h('button', {
     type: 'button', class: 'walkcard', 'data-selected': String(selected), 'data-focus': 'opt-walk', 'aria-pressed': String(selected),
@@ -371,14 +447,18 @@ function walkCard() {
   },
   h('span', { class: 'walkcard-ic' }, icon('walk', { size: 24 })),
   h('span', { class: 'walkcard-txt' },
-    h('strong', null, `Te queda cerca: camina ${fmtMin(w.minutes)} min`),
-    h('span', null, `${fmtMeters(w.meters)} a pie. Ver en el mapa`)));
+    h('strong', null, `${w.meters <= 1200 ? 'Te queda cerca: camina' : 'A pie son'} ${fmtMin(w.minutes)} min`),
+    h('span', null, `${fmtMeters(w.meters)} · gratis. Ver en el mapa`),
+    notes.length ? h('span', null, notes.join(' ')) : null));
 }
 
 function optionCard(o, i) {
   const sel = state.selected === i;
   const tags = o.tags || [];
   const rid = `steps-${i}`;
+  const cost = state.fares && tripCost(state.fares, o, routeOf);
+  const off = offHours(o, routeOf, state.start || new Date());
+  const arrive = new Date((state.start || new Date()).getTime() + o.totalMin * 60000);
   const head = h('button', {
     type: 'button', class: 'opt-head', 'aria-expanded': String(sel), 'aria-controls': rid, 'data-focus': `opt-${i}`,
     onclick: () => selectOption(i),
@@ -387,14 +467,17 @@ function optionCard(o, i) {
   h('span', { class: 'opt-main' },
     h('span', { class: 'opt-chips' }, o.legs.filter((l) => l.type === 'bus').flatMap((l, k) => [
       k ? icon('arrow', { size: 14, cls: 'chip-arrow' }) : null, routeChip(l.routeId)])),
-    h('span', { class: 'opt-meta' }, `${o.buses} ${plural(o.buses, 'bus', 'buses')} · camina ${fmtMin(o.walkMin)} min`),
+    h('span', { class: 'opt-meta' }, `${o.buses} ${plural(o.buses, 'bus', 'buses')} · camina ${fmtMin(o.walkMin)} min · llegas ~${fmtClock(arrive)}`),
+    off ? h('span', { class: 'opt-off' }, icon('alert', { size: 15 }), `La ruta ${codeOf(off.routeId)} ${off.state === 'early' ? 'aún no sale' : 'ya no pasa'} a esa hora`) : null,
     tags.length ? h('span', { class: 'tags' },
       tags.includes('fewest') ? h('span', { class: 'tag tag--fewest' }, 'Menos buses') : null,
       tags.includes('fastest') ? h('span', { class: 'tag tag--fast' }, 'Más rápida') : null) : null),
-  h('span', { class: 'opt-chev' }, icon('chevron', { size: 18 })));
+  h('span', { class: 'opt-side' },
+    cost ? h('span', { class: 'opt-cost', title: 'Costo estimado por persona' }, h('span', { class: 'sr-only' }, 'Costo estimado: '), fmtCop(cost.total)) : null,
+    h('span', { class: 'opt-chev' }, icon('chevron', { size: 18 }))));
 
   const art = h('article', { class: 'opt', 'data-selected': String(sel) }, head);
-  if (sel) art.appendChild(h('div', { class: 'opt-body', id: rid }, timeBar(o), stepsList(o)));
+  if (sel) art.appendChild(h('div', { class: 'opt-body', id: rid }, timeBar(o), stepsList(o), cost ? costBox(cost) : null));
   return art;
 }
 
@@ -410,6 +493,21 @@ function timeBar(o) {
       h('li', null, h('i', { class: 'dot dot--walk' }), `Caminas ${fmtMin(w)} min`),
       h('li', null, h('i', { class: 'dot dot--wait' }), `Esperas ~${fmtMin(wt)} min`),
       h('li', null, h('i', { class: 'dot dot--ride' }), `Vas en bus ${fmtMin(r)} min`)));
+}
+
+function costBox(cost) {
+  const f = state.fares;
+  const old = (state.start || new Date()).getFullYear() > f.year;
+  const unsure = cost.items.filter((i) => !i.sure);
+  return h('div', { class: 'cost' },
+    h('p', { class: 'cost-head' }, icon('coin', { size: 18 }), h('strong', null, `${fmtCop(cost.total)} por persona`), h('span', null, `ida y vuelta ${fmtCop(cost.total * 2)}`)),
+    cost.items.length > 1 ? h('ul', { class: 'cost-items' }, cost.items.map((i) => h('li', null, routeChip(i.routeId), fmtCop(i.value)))) : null,
+    h('p', { class: 'cost-note' },
+      cost.items.length > 1 ? 'Cada bus cobra su pasaje. ' : null,
+      cost.sitmeTransfer ? 'Entre buses del SITME el transbordo podría no cobrarse: pregunta antes de pagar. ' : null,
+      unsure.length ? `La tarifa de la ${unsure.map((i) => codeOf(i.routeId)).join(' y la ')} no está confirmada. ` : null,
+      old ? `Ojo: son tarifas de ${f.year} y pueden haber subido. ` : `Tarifas ${f.year}. `,
+      h('a', { href: f.source.url, target: '_blank', rel: 'noopener noreferrer' }, 'Fuente')));
 }
 
 function street(p, fallback) {
@@ -435,7 +533,8 @@ function stepsList(o) {
       if (!nextBus) to = 'hasta tu destino';
       else if (!hadBus) to = `hasta donde tomas la ruta ${codeOf(nextBus.routeId)}`;
       else to = `hasta la ruta ${codeOf(nextBus.routeId)} (transbordo)`;
-      ol.appendChild(step('step--walk', icon('walk', { size: 16 }), null, `Camina ${fmtMin(leg.minutes)} min`, `${fmtMeters(leg.meters)} ${to}`));
+      ol.appendChild(step('step--walk', icon('walk', { size: 16 }), null, `Camina ${fmtMin(leg.minutes)} min`,
+        h('span', null, `${fmtMeters(leg.meters)} ${to}`, walkNotes(leg).map((x) => h('span', { class: `wnote wnote--${x.kind}` }, icon(x.icon, { size: 15 }), x.text)))));
     } else {
       n += 1;
       const r = routeOf(leg.routeId);
@@ -541,6 +640,7 @@ function openRoute(id) {
       row('Terminal', r.terminal),
       row('Frecuencia', freqText(r)),
       row('Horario', sched),
+      row('Pasaje', state.fares ? `${fmtCop(busFare(state.fares, r).value)}${busFare(state.fares, r).sure ? '' : ' (sin confirmar)'} · tarifa ${state.fares.year}` : ''),
       row('Longitud', r.lengthKm ? `${String(r.lengthKm).replace('.', ',')} km` : ''),
       row('Cartel de ida', r.signIda),
       row('Cartel de regreso', r.signRegreso),
@@ -606,6 +706,14 @@ function wireUi() {
       const c = mapView.map.getCenter();
       return c.lng > -73.25 && c.lng < -72.98 && c.lat > 6.92 && c.lat < 7.2 ? { lat: c.lat, lng: c.lng } : null;
     },
+    browse: true,
+    getOther: () => state[kind === 'origin' ? 'dest' : 'origin'],
+    onQuery: () => mapView.clearPins(),
+    onShowMap: (items) => {
+      if (!desktopMq.matches) sheet.setSnap('peek', { silent: true });
+      mapView.showPins(items, insets());
+      announce(`${items.length} lugares en el mapa. Toca uno para elegirlo.`);
+    },
     onSelect: (pt) => setPoint(kind, pt),
     onClear: () => { if (state[kind]) { state[kind] = null; mapView.setPoint(kind, null); maybePlan(); } },
     onValue: (v) => { clearBtns[kind].hidden = !v; },
@@ -666,11 +774,13 @@ async function loadData() {
   const walkP = fetch('data/walk.json', { cache: 'no-cache' })
     .then((r) => (r.ok ? r.json() : null))
     .catch(() => null);
+  const faresP = fetch('data/fares.json', { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null)).catch(() => null); // no fares: trips show no cost
   const acceptedP = fetchAccepted(); // community fixes you approved in the admin panel ([] if off or offline)
   const res = await fetch('data/routes.json', { cache: 'no-cache' });
   if (!res.ok) throw new Error(`routes.json ${res.status}`);
   const data = await res.json();
   const walkData = await walkP;
+  state.fares = await faresP;
   if (!walkData) console.warn('walk.json no disponible: caminatas estimadas en línea recta');
   const base = (data.routes || []).map((r) => ({ ...r, id: String(r.id), code: String(r.code ?? r.id) }));
   state.routes = applyAccepted(base, await acceptedP).routes;
@@ -696,12 +806,16 @@ async function boot() {
   mapView = createMapView({
     el: $('map'),
     reduceMotion,
-    onPick: (kind, pt) => setPoint(kind, { ...pt, label: 'Punto en el mapa' }, { fly: false }),
+    onPick: (kind, pt) => {
+      setPoint(kind, { ...pt, label: pt.label || MAP_POINT }, { fly: false });
+      if (!pt.label) nameByStreet(kind, pt);
+    },
     onDragEnd: (kind, pt) => {
-      state[kind] = { ...pt, label: 'Punto en el mapa' };
-      ui[kind].setValue('Punto en el mapa');
+      state[kind] = { ...pt, label: MAP_POINT };
+      ui[kind].setValue(MAP_POINT);
       state.notice = null;
       maybePlan();
+      nameByStreet(kind, pt);
     },
   });
   wireUi();
@@ -725,6 +839,14 @@ async function boot() {
       if (state.tab === 'routes' && state.routeId) openRoute(state.routeId);
     },
   });
+  // a shared trip: #viaje=lat,lng,name;lat,lng,name
+  const openShared = () => {
+    const trip = tripFromHash(location.hash);
+    if (!trip) return;
+    setPoint('origin', trip.origin, { fly: false });
+    setPoint('dest', trip.dest, { fly: false });
+  };
+  openShared();
   render();
   try {
     await loadData();
@@ -735,7 +857,7 @@ async function boot() {
     renderRouteList();
     renderMine();
     suggest.handleHash();
-    window.addEventListener('hashchange', () => suggest.handleHash());
+    window.addEventListener('hashchange', () => { if (!suggest.handleHash()) openShared(); });
     if (state.origin && state.dest) maybePlan();
     else render();
   } catch (err) {

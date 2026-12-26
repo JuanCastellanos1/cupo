@@ -1,11 +1,8 @@
 // Leaflet wrapper: base map, draggable origin/destination markers, trip and route drawing.
 import { safeColor, textOn } from './dom.js';
+import { addBasemap } from './basemap.js';
 
-// The CARTO Voyager raster URL from the SPEC now returns an "API KEY REQUIRED" watermark
-// (verified 2026-12-10), so we use OpenStreetMap's standard tiles instead.
-const TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-const ATTRIB = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a>';
-const WALK_COLOR = '#6B7280';
+const WALK_COLOR = '#3F5B73';
 
 export function createMapView({ el, onPick, onDragEnd, reduceMotion }) {
   const map = L.map(el, {
@@ -13,6 +10,7 @@ export function createMapView({ el, onPick, onDragEnd, reduceMotion }) {
     zoom: 13,
     minZoom: 10,
     maxZoom: 19,
+    zoomSnap: 0.25,            // fits a whole route tightly between the search card and the sheet
     zoomControl: true,
     attributionControl: true,
     // a fast flick used to throw the map kilometres away: cap the glide and let it stop sooner
@@ -20,12 +18,7 @@ export function createMapView({ el, onPick, onDragEnd, reduceMotion }) {
     inertiaDeceleration: 5000,
     maxBoundsViscosity: 1.0,   // hard edge once limits are set (see setLimits)
   });
-  const tiles = L.tileLayer(TILES, { maxZoom: 19, attribution: ATTRIB, keepBuffer: 4 }).addTo(map);
-  // on slow connections the new streets take a moment: say so instead of showing a blurry, frozen-looking map
-  const box = map.getContainer();
-  let loadingTimer = 0;
-  tiles.on('loading', () => { clearTimeout(loadingTimer); loadingTimer = setTimeout(() => box.classList.add('is-loading-tiles'), 400); });
-  tiles.on('load', () => { clearTimeout(loadingTimer); box.classList.remove('is-loading-tiles'); });
+  addBasemap(map);
 
   const overlay = L.layerGroup().addTo(map);
   const arrowGroup = L.layerGroup().addTo(map);
@@ -60,12 +53,13 @@ export function createMapView({ el, onPick, onDragEnd, reduceMotion }) {
   }
 
   // ---------- tap / long-press popup ----------
-  function openPick(ll) {
+  function openPick(ll, label = '') {
     const node = document.createElement('div');
     node.className = 'pick';
     const title = document.createElement('p');
     title.className = 'pick-title';
-    title.textContent = 'Este punto del mapa';
+    title.textContent = label || 'Este punto del mapa';
+    if (label) title.classList.add('pick-title--name');
     const a = document.createElement('button');
     a.type = 'button';
     a.className = 'pick-btn pick-btn--from';
@@ -76,7 +70,7 @@ export function createMapView({ el, onPick, onDragEnd, reduceMotion }) {
     b.textContent = 'Ir aquí';
     const choose = (kind) => () => {
       map.closePopup();
-      onPick(kind, { lat: ll.lat, lng: ll.lng });
+      onPick(kind, { lat: ll.lat, lng: ll.lng, label });
     };
     a.addEventListener('click', choose('origin'));
     b.addEventListener('click', choose('dest'));
@@ -85,6 +79,21 @@ export function createMapView({ el, onPick, onDragEnd, reduceMotion }) {
       .setLatLng(ll).setContent(node).openOn(map);
     setTimeout(() => a.focus({ preventScroll: true }), 0);
   }
+  // ---------- search results as pins ----------
+  const pins = L.layerGroup().addTo(map);
+  function showPins(items, insets) {
+    pins.clearLayers();
+    items.forEach((p) => {
+      const m = L.marker([p.lat, p.lng], {
+        icon: L.divIcon({ className: 'mk-wrap', html: '<span class="mk mk-result"></span>', iconSize: [28, 28], iconAnchor: [14, 14] }),
+        title: p.label, alt: p.label, keyboard: true, zIndexOffset: 700,
+      });
+      m.on('click', () => openPick(L.latLng(p.lat, p.lng), p.label));
+      pins.addLayer(m);
+    });
+    if (items.length) fit(items.map((p) => [p.lat, p.lng]), insets);
+  }
+
   // while the route-suggestion editor is open it takes the map taps instead of the origin/destination popup
   let intercept = null;
   map.on('click', (e) => (intercept ? intercept(e.latlng) : openPick(e.latlng)));
@@ -142,6 +151,19 @@ export function createMapView({ el, onPick, onDragEnd, reduceMotion }) {
     if (arrows) arrowSets.push({ coords, color });
   }
 
+  /** A walk: round dots, like any map app, plus a badge on every footbridge it uses. */
+  function walkLine(coords, parts) {
+    L.polyline(coords, { color: '#fff', weight: 9, opacity: 0.9, lineCap: 'round', lineJoin: 'round', interactive: false }).addTo(overlay);
+    L.polyline(coords, { color: WALK_COLOR, weight: 6, opacity: 1, lineCap: 'round', lineJoin: 'round', dashArray: '0.1 10', interactive: false }).addTo(overlay);
+    for (const p of parts || []) {
+      if (p.kind !== 'b' || p.meters < 12) continue;
+      L.marker(p.at, {
+        icon: L.divIcon({ className: 'mk-wrap', html: '<span class="mk mk-bridge"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M2.5 16.5h19M3.5 12.5c5.5-7 11.5-7 17 0M8 9.4v7M12 7.5v9M16 9.4v7"/></svg></span>', iconSize: [26, 26], iconAnchor: [13, 13] }),
+        interactive: false, keyboard: false, zIndexOffset: 400,
+      }).addTo(overlay);
+    }
+  }
+
   function stopMarker(ll, n, color, off) {
     const c = safeColor(color);
     const html = `<span class="mk mk-stop${off ? ' mk-stop--off' : ''}" style="--c:${c};--on:${textOn(c)}">${n}</span>`;
@@ -159,10 +181,10 @@ export function createMapView({ el, onPick, onDragEnd, reduceMotion }) {
     });
   }
 
-  function drawWalk(a, b, insets, path) {
+  function drawWalk(a, b, insets, path, parts) {
     clearOverlay();
     const pts = (path && path.length > 1) ? path : [[a.lat, a.lng], [b.lat, b.lng]];
-    line(pts, WALK_COLOR, { weight: 4, dash: '6 8' });
+    walkLine(pts, parts);
     fit(pts, insets);
   }
 
@@ -174,7 +196,7 @@ export function createMapView({ el, onPick, onDragEnd, reduceMotion }) {
     for (const leg of option.legs) {
       if (leg.type === 'walk') {
         const pts = (leg.path && leg.path.length > 1) ? leg.path : [[leg.from.lat, leg.from.lng], [leg.to.lat, leg.to.lng]];
-        line(pts, WALK_COLOR, { weight: 4, dash: '6 8' });
+        walkLine(pts, leg.parts);
         all.push(...pts);
       } else {
         n += 1;
@@ -217,8 +239,11 @@ export function createMapView({ el, onPick, onDragEnd, reduceMotion }) {
 
   /** Keeps the map near the bus network so a drag can't land on an empty map. */
   function setLimits(b) {
-    if (b) map.setMaxBounds([[b.s, b.w], [b.n, b.e]]);
+    if (!b) return;
+    // on a phone the sheet covers the lower half: allow going further south, or routes would hide behind it
+    const south = window.innerWidth < 900 ? 0.3 : 0;
+    map.setMaxBounds([[b.s - south, b.w], [b.n, b.e]]);
   }
 
-  return { map, setLimits, setPoint, drawTrip, drawWalk, drawRoute, clearOverlay, flyTo, fit, setIntercept, addArrows: (coords, color, layer, spacing = 140) => buildArrows(coords, color, spacing, layer), closePopup: () => map.closePopup() };
+  return { map, setLimits, showPins, clearPins: () => pins.clearLayers(), setPoint, drawTrip, drawWalk, drawRoute, clearOverlay, flyTo, fit, setIntercept, addArrows: (coords, color, layer, spacing = 140) => buildArrows(coords, color, spacing, layer), closePopup: () => map.closePopup() };
 }

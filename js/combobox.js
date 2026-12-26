@@ -1,14 +1,19 @@
 // Accessible autocomplete (ARIA combobox + listbox).
-// Sections: Dirección (parsed Colombian address) -> Lugares populares (local) -> Lugares y direcciones (Photon).
+// Empty box: my location, recent places, kinds of place, popular places.
+// Typing: address (parsed) -> places (popular + data/places.json, instant) -> more from Photon, one list without repeats.
 import { h, icon } from './dom.js';
-import { POPULAR, matchPlaces, norm } from './places.js';
+import { POPULAR, matchPlaces, norm, getRecent, addRecent, clearRecent } from './places.js';
+import { searchLocal, mergeResults, loadPlaces, kmBetween } from './localsearch.js';
 import { searchPlaces, getCachedSearch } from './geocode.js';
 import { parseAddress, lookupAddress, looksLikeAddress, loadStreets } from './address.js';
 
 const DEBOUNCE_MS = 350;
 const MIN_CHARS = 3;
-const MAX_REMOTE = 8;
+const FIRST = 8;          // results shown before "Ver más"
+const MAX_RESULTS = 40;
 const ICON_ALIAS = { transport: 'bus', place: 'pin' };
+const KINDS = [['Supermercados', 'supermercado', 'shop'], ['Hospitales', 'hospital', 'health'], ['Droguerías', 'drogueria', 'health'], ['Bancos', 'banco', 'bank'],
+  ['Colegios', 'colegio', 'edu'], ['Restaurantes', 'restaurante', 'food'], ['Parques', 'parque', 'park'], ['Centros comerciales', 'centro comercial', 'shop']];
 
 const stripMarks = (c) => c.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
@@ -48,7 +53,7 @@ function highlight(text, q) {
   return frag;
 }
 
-export function createCombobox({ input, list, allowLocate = false, getBias, onSelect, onLocate, onClear, onValue, announce }) {
+export function createCombobox({ input, list, allowLocate = false, browse = false, getBias, getOther, onSelect, onLocate, onClear, onValue, onShowMap, onQuery, announce }) {
   let options = []; // selectable entries currently rendered
   let active = -1;
   let isOpen = false;
@@ -56,6 +61,8 @@ export function createCombobox({ input, list, allowLocate = false, getBias, onSe
   let remote = { state: 'idle', results: [], query: '' };
   let addr = { query: '', list: [] };
   let streetsData = null;
+  let places = null;        // local index, loaded the first time the box is used
+  let expanded = false;     // "Ver más" pressed for this query
   let timer = null;
   let ctrl = null;
 
@@ -73,21 +80,38 @@ export function createCombobox({ input, list, allowLocate = false, getBias, onSe
 
   function optionEl(item, idx, q) {
     const id = `${list.id}-opt-${idx}`;
-    const ic = item.icon || (item.kind === 'locate' ? 'locate' : item.kind === 'popular' ? 'star' : item.kind === 'address' ? 'addr' : 'pin');
+    const ic = item.icon || (item.kind === 'locate' ? 'locate' : item.kind === 'popular' ? 'star' : item.kind === 'recent' ? 'clock' : item.kind === 'more' ? 'plus' : item.kind === 'map' ? 'map' : item.kind === 'address' ? 'addr' : 'pin');
     const tone = item.kind === 'locate' ? 'locate' : item.kind === 'popular' ? 'popular' : item.kind === 'address' ? 'addr' : ic;
     const li = h('li', { role: 'option', id, class: `opt-row opt-row--${item.kind}`, 'aria-selected': 'false' },
       h('span', { class: `opt-ic opt-ic--${tone}`, 'aria-hidden': 'true' }, icon(ICON_ALIAS[ic] || ic, { size: 18 })),
       h('span', { class: 'opt-txt' },
-        h('span', { class: 'opt-title' }, item.kind === 'locate' ? item.title : highlight(item.title, q)),
-        item.sub ? h('span', { class: 'opt-sub' }, item.sub) : null));
+        h('span', { class: 'opt-title' }, item.kind === 'locate' || item.kind === 'more' || item.kind === 'map' ? item.title : highlight(item.title, q)),
+        item.sub ? h('span', { class: 'opt-sub' }, item.sub) : null),
+      item.far ? h('span', { class: 'opt-far' }, item.far) : null);
     li.addEventListener('mousedown', (e) => e.preventDefault()); // keep input focus
     li.addEventListener('click', () => choose(idx));
     li.addEventListener('mousemove', () => { if (active !== idx) setActive(idx, false); });
     return li;
   }
 
+  function catEl(item, idx) {
+    const el = h('span', { role: 'option', id: `${list.id}-opt-${idx}`, class: 'opt-cat', 'aria-selected': 'false' }, icon(item.icon, { size: 16 }), item.title);
+    el.addEventListener('mousedown', (e) => e.preventDefault());
+    el.addEventListener('click', () => choose(idx));
+    return el;
+  }
+
+  /** Everything we know for q, best first: popular places, the local index, then what only Photon has. */
+  function results(q) {
+    const popular = matchPlaces(q, 4).map((p) => ({ ...p, popular: true }));
+    const local = places ? searchLocal(places, q, { bias: currentBias(), limit: MAX_RESULTS }) : [];
+    const far = remote.query === q && remote.state === 'done' ? remote.results : [];
+    return mergeResults(popular, local, far).slice(0, MAX_RESULTS);
+  }
+
   function render() {
     const q = effectiveQuery();
+    let found = [];
     const rows = [];
     options = [];
     const addOption = (item) => { options.push(item); rows.push({ option: options.length - 1 }); };
@@ -100,34 +124,50 @@ export function createCombobox({ input, list, allowLocate = false, getBias, onSe
       for (const a of addrList) addOption({ kind: 'address', title: a.label, sub: a.sub, lat: a.lat, lng: a.lng, label: a.label });
     }
 
-    const local = q ? matchPlaces(q, 5) : POPULAR;
-    if (local.length) {
-      rows.push({ head: 'Lugares populares' });
-      for (const p of local) addOption({ kind: 'popular', title: p.name, sub: p.sub, lat: p.lat, lng: p.lng, label: p.name });
-    }
-
-    if (q.length >= MIN_CHARS) {
-      if (remote.query === q && remote.state === 'done' && remote.results.length) {
-        rows.push({ head: 'Lugares y direcciones' });
-        for (const r of remote.results.slice(0, MAX_REMOTE)) {
-          addOption({ kind: 'osm', title: r.name, sub: r.sub, lat: r.lat, lng: r.lng, label: r.label, icon: r.icon });
-        }
-      } else if (remote.state === 'loading' && remote.query === q) {
-        rows.push({ note: 'Buscando lugares y direcciones…', busy: true });
-      } else if (remote.state === 'error' && remote.query === q) {
-        rows.push({ note: 'No pudimos buscar ahora. Revisa tu conexión o elige un lugar de la lista.' });
-      } else if (remote.state === 'done' && remote.query === q && !local.length && !addrList.length) {
-        rows.push({ note: 'Sin resultados. Prueba con otro nombre o toca el punto en el mapa.' });
+    if (!q) {
+      const recent = browse ? getRecent() : [];
+      if (recent.length) {
+        rows.push({ head: 'Recientes', action: { text: 'Borrar', run: () => { clearRecent(); render(); } } });
+        for (const p of recent) addOption({ kind: 'recent', title: p.label, sub: p.sub, lat: p.lat, lng: p.lng, label: p.label });
       }
-      rows.push({ note: 'Búsqueda © OpenStreetMap · Photon', small: true });
-    } else if (q.length > 0 && !local.length && !addrList.length) {
-      rows.push({ note: 'Escribe al menos 3 letras para buscar lugares y direcciones.' });
+      if (browse && places) {
+        rows.push({ head: 'Buscar por tipo' });
+        const from = options.length;
+        for (const [title, query, ic] of KINDS) options.push({ kind: 'cat', title, query, icon: ic });
+        rows.push({ cats: options.slice(from).map((_, k) => from + k) });
+      }
+      rows.push({ head: 'Lugares populares' });
+      for (const p of POPULAR) addOption({ kind: 'popular', title: p.name, sub: p.sub, lat: p.lat, lng: p.lng, label: p.name });
+    } else {
+      found = results(q);
+      if (found.length) {
+        rows.push({ head: found.length > 1 ? `Lugares (${found.length})` : 'Lugares' });
+        const other = getOther ? getOther() : null;
+        for (const r of expanded ? found : found.slice(0, FIRST)) {
+          const km = other ? kmBetween(other, r) : 0;
+          addOption({ kind: r.popular ? 'popular' : 'osm', title: r.name, sub: r.sub, lat: r.lat, lng: r.lng, label: r.label, icon: r.popular ? null : r.icon,
+            far: other ? (km < 1 ? `${Math.max(10, Math.round(km * 100) * 10)} m` : `${km.toFixed(1).replace('.', ',')} km`) : null });
+        }
+        if (!expanded && found.length > FIRST) addOption({ kind: 'more', title: `Ver ${found.length - FIRST} resultados más` });
+        if (onShowMap && found.length > 1) addOption({ kind: 'map', title: 'Ver todos en el mapa' });
+      }
+      const mine = remote.query === q;
+      if (mine && remote.state === 'loading') rows.push({ note: found.length ? 'Buscando más…' : 'Buscando lugares y direcciones…', busy: true });
+      else if (mine && remote.state === 'error' && !found.length) rows.push({ note: 'No pudimos buscar en internet. Revisa tu conexión o elige un lugar de la lista.' });
+      else if (!found.length && !addrList.length) {
+        rows.push({ note: q.length < MIN_CHARS ? 'Escribe al menos 3 letras.' : 'Sin resultados. Prueba con otro nombre, una dirección (Calle 45 # 27-10) o toca el punto en el mapa.' });
+      }
+      if (q.length >= MIN_CHARS) rows.push({ note: 'Búsqueda © OpenStreetMap · Photon', small: true });
     }
 
     const frag = document.createDocumentFragment();
     for (const r of rows) {
       if (r.option != null) frag.appendChild(optionEl(options[r.option], r.option, q));
-      else if (r.head) frag.appendChild(h('li', { role: 'presentation', class: 'sug-head' }, r.head));
+      else if (r.cats) frag.appendChild(h('li', { role: 'presentation', class: 'opt-cats' }, r.cats.map((i) => catEl(options[i], i))));
+      else if (r.head) {
+        frag.appendChild(h('li', { role: 'presentation', class: 'sug-head' }, r.head,
+          r.action ? h('button', { type: 'button', class: 'sug-act', tabindex: '-1', onmousedown: (e) => e.preventDefault(), onclick: r.action.run }, r.action.text) : null));
+      }
       else frag.appendChild(h('li', { role: 'presentation', class: 'opt-note' + (r.small ? ' opt-note--small' : '') + (r.busy ? ' is-busy' : '') }, r.note));
     }
     list.replaceChildren(frag);
@@ -158,7 +198,24 @@ export function createCombobox({ input, list, allowLocate = false, getBias, onSe
   function choose(i) {
     const item = options[i];
     if (!item) return;
+    if (item.kind === 'more') {
+      const at = i;
+      expanded = true;
+      render();
+      setActive(at);
+      return;
+    }
+    if (item.kind === 'cat') {
+      input.value = item.query;
+      input.dispatchEvent(new Event('input'));
+      return;
+    }
     setOpen(false);
+    if (item.kind === 'map') {
+      onShowMap(results(effectiveQuery()));
+      input.blur();
+      return;
+    }
     if (item.kind === 'locate') {
       onLocate && onLocate();
       return;
@@ -166,6 +223,7 @@ export function createCombobox({ input, list, allowLocate = false, getBias, onSe
     committed = item.label;
     input.value = item.label;
     onValue && onValue(input.value);
+    if (browse) addRecent({ label: item.label, sub: item.sub, lat: item.lat, lng: item.lng });
     onSelect({ lat: item.lat, lng: item.lng, label: item.label });
   }
 
@@ -210,6 +268,10 @@ export function createCombobox({ input, list, allowLocate = false, getBias, onSe
     timer = setTimeout(() => run(q), DEBOUNCE_MS);
   }
 
+  function needPlaces() {
+    if (!places) loadPlaces().then((p) => { places = p; if (isOpen) render(); }).catch(() => {});
+  }
+
   function currentBias() {
     try {
       return getBias ? getBias() : null;
@@ -222,12 +284,14 @@ export function createCombobox({ input, list, allowLocate = false, getBias, onSe
     ctrl = new AbortController();
     const mine = ctrl;
     try {
-      const results = await searchPlaces(q, mine.signal, currentBias());
+      const answer = await searchPlaces(q, mine.signal, currentBias());
       if (mine.signal.aborted || effectiveQuery() !== q) return;
-      remote = { state: 'done', results, query: q };
+      remote = { state: 'done', results: answer, query: q };
       if (isOpen) {
+        const kept = options[active];
         render();
-        const n = Math.min(results.length, MAX_REMOTE);
+        if (kept) setActive(options.findIndex((o) => o.kind === kept.kind && o.title === kept.title && o.lat === kept.lat), false);
+        const n = options.filter((o) => o.kind === 'osm' || o.kind === 'popular' || o.kind === 'address').length;
         announce && announce(n ? `${n} resultados encontrados. Usa las flechas para elegir.` : 'Sin resultados de búsqueda.');
       }
     } catch (e) {
@@ -244,11 +308,15 @@ export function createCombobox({ input, list, allowLocate = false, getBias, onSe
       committed = '';
       onClear && onClear();
     }
+    expanded = false;
+    needPlaces();
+    onQuery && onQuery();
     scheduleRemote();
     open();
   });
 
   input.addEventListener('focus', () => {
+    needPlaces();
     if (input.value && input.value === committed) setTimeout(() => input.select(), 0);
     scheduleRemote();
     open();
@@ -281,7 +349,7 @@ export function createCombobox({ input, list, allowLocate = false, getBias, onSe
         e.preventDefault();
         if (isOpen && n) {
           if (active >= 0) choose(active);
-          else if (effectiveQuery()) choose(options.findIndex((o) => o.kind !== 'locate'));
+          else if (effectiveQuery()) choose(options.findIndex((o) => o.lat != null));
         }
         break;
       case 'Escape':

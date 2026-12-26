@@ -238,19 +238,20 @@ export function createSuggest({ mapView, sheet, announce, routeOf, getRoutes, ge
   }
 
   // ================================================================ drawing: every tap adds a stretch along the streets
+  const TRACE = { trace: true }; // buses use tunnels and viaducts: follow every street, not only the walkable ones
   const round6 = (v) => Math.round(v * 1e6) / 1e6;
 
   function snapPt(p) {
     const g = getWalk();
-    const sp = g ? walkSnap(g, { lat: p[0], lng: p[1] }, 60) : null;
+    const sp = g ? walkSnap(g, { lat: p[0], lng: p[1] }, 60, TRACE) : null;
     return sp ? [round6(sp.lat), round6(sp.lng)] : p;
   }
 
   function streetPath(a, b) {
     const g = getWalk();
-    const sa = g && walkSnap(g, { lat: a[0], lng: a[1] }, SNAP_M);
-    const sb = g && walkSnap(g, { lat: b[0], lng: b[1] }, SNAP_M);
-    const r = sa && sb ? walkRoute(g, sa, sb, 15000) : null;
+    const sa = g && walkSnap(g, { lat: a[0], lng: a[1] }, SNAP_M, TRACE);
+    const sb = g && walkSnap(g, { lat: b[0], lng: b[1] }, SNAP_M, TRACE);
+    const r = sa && sb ? walkRoute(g, sa, sb, 15000, TRACE) : null;
     if (!r || r.path.length < 2) return [b];
     const path = r.path.slice(0, -1);
     path.push([sb.lat, sb.lng]);

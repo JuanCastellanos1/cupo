@@ -21,9 +21,18 @@ function pathLen(path) {
   return m;
 }
 
-test("walk graph decodes and every virtual stop sits on a street", () => {
+test("walk graph decodes and virtual stops sit on a walkable street, except inside tunnels and viaducts", () => {
   assert.ok(g.n > 20000);
-  for (const r of net.routes) for (const s of r.stops) assert.ok(s.ws, `route ${r.id} stop unsnapped`);
+  assert.equal(g.kinds.length, g.elen.length);
+  let off = 0, all = 0;
+  for (const r of net.routes) for (const s of r.stops) {
+    all++;
+    if (s.ws) { assert.notEqual(g.kinds[s.ws.edge], "x"); continue; }
+    off++;
+    const near = snap(g, s, 80, { trace: true });
+    assert.equal(g.kinds[near.edge], "x", `route ${r.id}: a stop without a street that is not on a car-only stretch`);
+  }
+  assert.ok(off / all < 0.03, `${off}/${all} stops without a street`);
 });
 
 test("street walks are never shorter than the straight line and the path matches the meters", () => {
@@ -67,4 +76,59 @@ test("trip walk legs follow streets, start/end at the leg points and respect the
     }
   }
   assert.ok(checked > 20);
+});
+
+const walk = (a, b, limit = 4000) => {
+  const r = route(g, snap(g, pt(a), 80), snap(g, pt(b), 80), limit);
+  return r && { ...r, kinds: new Set(r.parts.map((p) => p.kind)) };
+};
+
+test("crossing the Autopista uses the nearest footbridge, never the carriageways", () => {
+  const cases = [
+    [[7.07757, -73.10746], [7.07788, -73.10874], 700, "Molinos, footbridge at Calle 17"],
+  ];
+  for (const [a, b, max, what] of cases) {
+    const w = walk(a, b);
+    assert.ok(w, what + ": there is a way");
+    assert.ok(w.kinds.has("b"), what + ": by the footbridge");
+    assert.ok(w.meters < max, `${what}: ${Math.round(w.meters)} m`);
+  }
+});
+
+test("walks never use an edge that cannot be walked; the route editor can", () => {
+  const rand = rng(3);
+  let n = 0;
+  for (let k = 0; k < 400 && n < 80; k++) {
+    const a = [7.0 + rand() * 0.15, -73.16 + rand() * 0.09], b = [a[0] + (rand() - 0.5) * 0.02, a[1] + (rand() - 0.5) * 0.02];
+    const sa = snap(g, pt(a), 100), sb = snap(g, pt(b), 100);
+    const r = sa && sb && route(g, sa, sb, 6000);
+    if (!r) continue;
+    n++;
+    assert.ok(!r.parts.some((p) => p.kind === "x"));
+    assert.ok(Math.abs(r.parts.reduce((m, p) => m + p.meters, sa.off + sb.off) - r.meters) < 1, "parts add up");
+    assert.ok(r.minutes >= r.meters / 75 - 0.01);
+    const free = route(g, snap(g, pt(a), 100, { trace: true }), snap(g, pt(b), 100, { trace: true }), 6000, { trace: true });
+    assert.ok(free, "the editor reaches it too");
+  }
+  assert.ok(n >= 50);
+});
+
+test("almost every place in the city can reach its surroundings on foot", () => {
+  const rand = rng(21);
+  let ok = 0, all = 0;
+  while (all < 120) {
+    const a = { lat: 7.06 + rand() * 0.09, lng: -73.135 + rand() * 0.035 }, b = { lat: a.lat + (rand() - 0.5) * 0.01, lng: a.lng + (rand() - 0.5) * 0.01 };
+    const sa = snap(g, a, 100), sb = snap(g, b, 100);
+    if (!sa || !sb) continue;
+    all++;
+    if (route(g, sa, sb, 6000)) ok++;
+  }
+  assert.ok(ok / all > 0.95, `${ok}/${all}`);
+});
+
+test("without a walk network the stops fall back to a flagged straight line", () => {
+  const plain = buildNetwork(load("routes.json").routes.slice(0, 3));
+  const st = plain.routes[0].stops;
+  const res = planTrips(plain, { lat: st[5].lat, lng: st[5].lng }, { lat: st[40].lat, lng: st[40].lng }, { now: NOW });
+  assert.ok(res.walkOnly.estimated && res.options[0].legs[0].estimated);
 });
